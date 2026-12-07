@@ -267,9 +267,14 @@ are decided.
 
 ### 8. Create the repo from the template [ask in guided]
 
-Go to the folder where the project should live (not inside another git
-repo). Use `--public` instead of `--private` only if the person chose
-public in step 7.
+If you are already inside a copy of the template (`repostack.mjs` and
+`app/repostack.js` exist, and `git remote get-url origin` prints the
+person's repo), the person made it with GitHub's "Use this template"
+button: skip Run and do Check.
+
+Otherwise go to the folder where the project should live (not inside
+another git repo). Use `--public` instead of `--private` only if the
+person chose public in step 7.
 
 Run:
 
@@ -341,8 +346,11 @@ when the app has a role. From the person's answer in step 7, edit:
   `collection "notes" is not defined in the config`.
 - `AGENTS.md`: rewrite its "Files" section, which still describes the
   notes example, for the files and screens you made.
-- `README.md`: replace the first paragraph with one or two sentences on
-  what the app does and who uses it.
+- `README.md`: put the app's name in the title, and replace the
+  paragraph under it with one or two sentences on what the app does and
+  who uses it. Replace the "Start" section with how to run it here
+  (`node repostack.mjs dev`) and how to ask for changes
+  (`.agents/runbooks/change-app.md`).
 
 Check:
 
