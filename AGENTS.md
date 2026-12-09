@@ -29,14 +29,13 @@ nothing. Docs: `.agents/README.md`. Runbooks, in `.agents/runbooks/`:
 ## Data
 
 Add a collection: a key in `collections` in `app/repostack.config.js`, like
-`tasks: collection(z.object({ title: z.string(), done: z.boolean() }))`. `z`
-comes from `./repostack.js`. Names use lowercase letters, digits and
-dashes. Never declare `id`, `createdAt`, `createdBy` or `updatedAt`: every row gets them.
+`tasks: collection(z.object({ title: z.string(), done: z.boolean() }))`; `z` comes from `./repostack.js`.
+Names use lowercase letters, digits and dashes. Never declare `id`, `createdAt`, `createdBy` or `updatedAt`: every row gets them.
+Only some people may add, change or delete rows: `collection(schema, { create: 'maintain', update: 'creator' })`, see `.agents/data.md`, "Who can change a row".
 
-`const db = client.db()` after sign-in. `db.tasks` has `list()`, `get(id)`,
-`create(input)`, `update(id, patch)` and `delete(id)`; `db.batch((tx) => { ... })`
-makes several writes in one commit. `db.subscribe(render)` calls `render` after
-every write through this `db`; other people's writes show after the next `list()`.
+`const db = client.db()` after sign-in. `db.tasks` has `list()`, `get(id)`, `create(input)`, `update(id, patch)`
+and `delete(id)`; `db.batch((tx) => { ... })` makes several writes in one commit. `db.subscribe(render)` calls
+`render` after every write through this `db`; other people's writes show after the next `list()`.
 
 ## Errors from writes (import from `./repostack.js`, check with `instanceof`)
 
@@ -44,6 +43,7 @@ every write through this `db`; other people's writes show after the next `list()
   is `{ path, message }`: `path` the row file, `message` starting with the field (`to: ...`). Show `message`.
 - `ConflictError`: someone else changed or deleted the row since it was read.
   `error.current` is their row or `null`: show it, let the user decide, never overwrite blindly.
+- `PermissionError`: a collection rule forbids this write; nothing was written. Show `message`. `await db.tasks.can('update', row)` says whether to show the button.
 
 ## Add a background job
 

@@ -15,10 +15,18 @@ export function start(page, client) {
     page.querySelector('#create-token').href = tokenSetupUrl(client.github)
     page.querySelector('#create-classic-token').href =
       `https://github.com/settings/tokens/new?scopes=repo&description=${encodeURIComponent(client.github.repo)}`
+    signIn.elements.username.value = `${client.github.owner}/${client.github.repo}`
   }
 
   const show = (message) => {
     status.textContent = message
+  }
+
+  const offerToPasswordManager = async (token) => {
+    if (!('PasswordCredential' in window)) return
+    try {
+      await navigator.credentials.store(new PasswordCredential({ id: signIn.elements.username.value, password: token }))
+    } catch {}
   }
 
   const render = async () => {
@@ -57,8 +65,10 @@ export function start(page, client) {
     event.preventDefault()
     show('Signing in…')
     try {
-      await client.auth.signIn(signIn.elements.token.value)
+      const token = signIn.elements.token.value.trim()
+      await client.auth.signIn(token, { remember: signIn.elements.remember.checked })
       show('')
+      offerToPasswordManager(token)
     } catch (error) {
       show(describe(error))
     }

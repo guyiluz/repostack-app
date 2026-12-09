@@ -18,7 +18,9 @@
         <a id="create-classic-token" href="https://github.com/settings/tokens/new?scopes=repo" target="_blank" rel="noreferrer">Create a classic token</a>
         instead.
       </p>
-      <input name="token" type="password" aria-label="GitHub token" required />
+      <input name="username" autocomplete="username" aria-hidden="true" tabindex="-1" style="position: absolute; width: 1px; height: 1px; opacity: 0" />
+      <input name="token" type="password" autocomplete="current-password" aria-label="GitHub token" required />
+      <label><input name="remember" type="checkbox" /> Keep me signed in on this device</label>
       <button>Sign in</button>
     </form>
     <main id="notes" hidden>
