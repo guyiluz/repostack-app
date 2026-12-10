@@ -229,8 +229,8 @@ people ask for most:
 
 Ask these, in one message:
 
-1. "What should the app do, and who will use it?" One or two sentences
-   is enough. From the answer you design the data and the screens.
+1. "What should the app do, and who will use it? Is there a site whose
+   look you like?" One or two sentences is enough; the look is optional. From the answer you design the data and the screens.
 2. "I'd call it `<app-name>`. OK?" Propose a short lowercase name with
    dashes. It becomes the folder, the repo and the site address.
 3. "Should it live under your account `<login>` or one of these
@@ -358,6 +358,9 @@ collections, an export or pictures. From the person's answer in step 7, edit:
   `collection "notes" is not defined in the config`.
 - `AGENTS.md`: rewrite its "Files" section, which still describes the
   notes example, for the files and screens you made.
+- `DESIGN.md` and `app/style.css`: keep the default look, or, if the
+  person named a site or a style they like in step 7, follow "Pick a
+  look" in `.agents/design.md`.
 - `README.md`: put the app's name in the title, and replace the
   paragraph under it with one or two sentences on what the app does and
   who uses it. Replace the "Start" section with how to run it here

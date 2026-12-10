@@ -9,7 +9,7 @@ bundler, build step, TypeScript or npm packages.
 RepoStack is two files in this repo: `app/repostack.js` (the library; the
 page, the config and the jobs import it by relative path) and
 `repostack.mjs` (the command line: `node repostack.mjs --help`). Install
-nothing. Docs: `.agents/README.md`. Read `.agents/design.md` before you build or change a screen. Runbooks, in `.agents/runbooks/`:
+nothing. Docs: `.agents/README.md`. The look is `DESIGN.md` (`app/style.css` implements it); read `.agents/design.md` before you build or change a screen. Runbooks, in `.agents/runbooks/`:
 
 - `new-app.md`: from nothing to a live URL. Start here for a new app.
 - `change-app.md`: change an app that is already live.

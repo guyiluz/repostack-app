@@ -67,6 +67,7 @@ pushed, so break things freely.
 | `app/repostack.js` | The RepoStack library. Don't edit it |
 | `repostack.mjs` | The command line. Don't edit it |
 | `.agents/` | Docs and runbooks for AI agents. People can read them too |
+| `DESIGN.md` | The look: colors, type and spacing, which `app/style.css` implements. Ask your agent for another look, like a site you like; it picks one from a collection of 134 |
 | `.claude/skills/` | A Claude Code skill that sends Claude to the design doc before it builds a screen |
 | `AGENTS.md` | One page on how this app's code works |
 

@@ -32,8 +32,11 @@ the page. Publishing to GitHub is in [deploy.md](deploy.md).
 
 | Path | What it is |
 |---|---|
-| `app/index.html` | The page. It imports `./repostack.js`, `./repostack.config.js` and `./app.js` |
+| `app/index.html` | The page. It links `./style.css` and imports `./repostack.js`, `./repostack.config.js` and `./app.js` |
 | `app/app.js` | The app code: sign-in, reads, writes, rendering |
+| `app/style.css` | The look in CSS: variables for every token in `DESIGN.md`, then the components |
+| `DESIGN.md` | The look: colors, type, radii and spacing, plus its rules. See [design.md](design.md), "Pick a look" |
+| `.claude/skills/repostack-design/` | A Claude Code skill that sends Claude to `DESIGN.md` and [design.md](design.md) before it builds a screen |
 | `app/repostack.config.js` | The collections and their schemas. The only config file |
 | `app/repostack.js` | RepoStack: the library, with `z` (zod) inside. Never edit it |
 | `functions/*.js` | Background jobs, one per file. They import `../app/repostack.js` |
@@ -48,7 +51,7 @@ To get a newer RepoStack, follow [runbooks/upgrade.md](runbooks/upgrade.md).
 | Page | Read it for |
 |---|---|
 | [html.md](html.md) | The page: imports, client, sign-in, rendering, forms, errors, checking your work |
-| `design.md` | How the screens look: read it before you write `app/index.html` and the CSS |
+| `design.md` | How the screens look: read it before you write `app/index.html` and the CSS. "Pick a look" gives the app the look of a site the person likes |
 | [data.md](data.md) | Collections, schemas, users as GitHub logins, reading and writing rows, batches, conflicts, validation messages, rows written by hand |
 | [auth.md](auth.md) | Token sign-in, who can read and write, "Keep me signed in", what auth cannot do |
 | [functions.md](functions.md) | Change and cron jobs, when they run, their limits |

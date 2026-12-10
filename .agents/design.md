@@ -7,7 +7,8 @@ light and a dark theme, a readable column, form fields, buttons, lists,
 tables and the states every screen needs. Use it before you write CSS.
 
 Read [html.md](html.md) for how the page signs in, reads and writes. This
-page is about how it looks and behaves.
+page is about how it looks and behaves. The look itself is `DESIGN.md`
+at the root of the app; "Pick a look" below changes it.
 
 ## Start from the template
 
@@ -282,6 +283,96 @@ Don't:
 - Several primary buttons in one form. One `button`, the rest
   `secondary`.
 - Remove focus outlines or animate anything the person did not cause.
+
+## Pick a look
+
+`DESIGN.md` at the root of the app is its look: colors, type, radii and
+spacing in its front matter, and the rules in its text. `app/style.css`
+implements it: each key under `colors` is the CSS variable of the same
+name (`accent` is `--accent`), `dark-colors` the same variables in dark
+mode, `rounded.md` and `rounded.sm` are `--radius` and `--radius-small`.
+Change both together, never one alone.
+
+The template ships a calm default. When the person names a site whose
+look they like ("make it look like Linear"), or asks for a style ("dark
+and technical", "warm and friendly"), start from one of the 134 DESIGN.md
+files in [VoltAgent/awesome-design-md](https://github.com/VoltAgent/awesome-design-md)
+(MIT). Each one describes the look of a public website. Use this commit
+of the collection, so the files do not change under you:
+
+```sh
+look=$(mktemp -d)
+gh api "repos/VoltAgent/awesome-design-md/contents/design-md?ref=7bbe41f49bf73c902d5825b4374976c3be3f3f62" --jq '.[].name'
+gh api "repos/VoltAgent/awesome-design-md/contents/design-md/<name>/DESIGN.md?ref=7bbe41f49bf73c902d5825b4374976c3be3f3f62" -H "Accept: application/vnd.github.raw" > "$look/source.md"
+```
+
+The first command lists the names (`linear.app`, `notion`, `stripe`,
+`vercel`, ...). Pick the closest to what the person asked, or show them
+three and let them choose. Read `$look/source.md`, then rewrite the
+app's `DESIGN.md`:
+
+1. Keep its front matter keys. Fill them from the source:
+
+   | Source token (names vary) | `DESIGN.md` key |
+   |---|---|
+   | `canvas`, `background`, `page` | `bg` |
+   | `surface`, `surface-1`, `card` | `surface` |
+   | `ink`, `text`, `foreground` | `text` |
+   | `ink-muted`, `ink-subtle`, `text-secondary` | `muted` |
+   | `hairline`, `border`, `divider` | `border` |
+   | a stronger border, `hairline-strong` | `field-border` |
+   | `primary`, `accent`, `brand` | `accent` and `focus` |
+   | `primary-hover` | `accent-hover` |
+   | `on-primary` | `on-accent` |
+   | `error`, `danger`, `semantic-error` | `danger` |
+   | `success`, `semantic-success` | `success` |
+   | `rounded.sm` and `rounded.md` (or `xs` and `md`) | `rounded.sm` and `rounded.md` |
+
+   Derive what the source lacks: `tint` is `accent` at 10 to 15 percent
+   opacity, `skeleton` sits between `surface` and `border`.
+2. Most sources have one theme. Put it in the matching block (`colors`
+   for light, `dark-colors` for dark) and derive the other with the same
+   accent and the same contrast. If the person wants the app only dark or
+   only light, put the same values in both and set `color-scheme` in
+   `:root` of `style.css` to that one.
+3. Fonts: no web fonts. Use the system stack, or a system serif
+   (`Charter, Georgia, serif`) or mono stack when the source's type is
+   serif or mono. Take its weights, sizes and letter spacing.
+4. Under the front matter, write a `source:` line with the URL of the
+   file you used and "MIT, VoltAgent/awesome-design-md", then the
+   source's overview, its button, card and input rules and its do and
+   don't list, in your own short words. Leave out what a team tool does
+   not have: hero sections, pricing tables, footers, photography,
+   marketing copy.
+5. Copy the values into the `:root` block and the
+   `@media (prefers-color-scheme: dark)` block of `app/style.css`. Change
+   the rules below them only to match the source's shapes (button radius,
+   card border, field height); keep every class name.
+6. Check contrast in both themes and fix every pair under its limit:
+
+```sh
+node -e "
+const css = require('fs').readFileSync('app/style.css', 'utf8')
+const block = (start) => css.slice(css.indexOf(start), css.indexOf('}', css.indexOf(start)))
+const tokens = (text) => Object.fromEntries([...text.matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/g)].map((m) => [m[1], m[2]]))
+const light = tokens(block(':root {'))
+const themes = { light, dark: { ...light, ...tokens(block('@media (prefers-color-scheme: dark)')) } }
+const lum = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0)
+const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05)
+const pairs = [['text', 'bg', 4.5], ['text', 'surface', 4.5], ['muted', 'surface', 4.5], ['on-accent', 'accent', 4.5], ['on-danger', 'danger', 4.5], ['accent', 'surface', 4.5], ['field-border', 'surface', 3], ['field-border', 'bg', 3]]
+let bad = 0
+for (const [name, t] of Object.entries(themes)) for (const [a, b, min] of pairs) { const r = ratio(t[a], t[b]); if (r < min) { bad++; console.log(name, a, 'on', b, r.toFixed(2), '< ' + min) } }
+console.log(bad ? bad + ' pairs too low' : 'contrast ok'); process.exit(bad ? 1 : 0)
+"
+```
+
+It must print `contrast ok`. Brand palettes often fail on muted text or
+light accents; darken or lighten the value until it passes.
+
+Never take a brand's logo, name, wordmark, icons, illustrations,
+screenshots or font files, and never make the app look like that
+company's own product or say it is theirs. Take the feel, not the
+identity.
 
 ## Before you show the person
 
