@@ -4335,6 +4335,23 @@ function withoutToken(error, token) {
   }
   return new ForgeError(message.split(token).join(REDACTED));
 }
+function signingOut(forge, expire) {
+  const guard = async (work) => {
+    try {
+      return await work;
+    } catch (error) {
+      if (error instanceof AuthError) expire();
+      throw error;
+    }
+  };
+  return {
+    head: () => guard(forge.head()),
+    readDir: (dir) => guard(forge.readDir(dir)),
+    readFile: (path) => guard(forge.readFile(path)),
+    commit: (input) => guard(forge.commit(input)),
+    whoami: () => guard(forge.whoami())
+  };
+}
 function createAuth({ session: tab, device, key, connect }) {
   const listeners = /* @__PURE__ */ new Set();
   let session = null;
@@ -4348,11 +4365,18 @@ function createAuth({ session: tab, device, key, connect }) {
     tab.removeItem(key);
     device.removeItem(key);
   };
+  const expire = (expired) => {
+    if (session !== expired) return;
+    forget();
+    publish(null);
+  };
   const verify = async (token) => {
     try {
       const forge = await connect(token);
       const identity = await forge.whoami();
-      return { identity, forge };
+      const verified = { identity, forge };
+      verified.forge = signingOut(forge, () => expire(verified));
+      return verified;
     } catch (error) {
       throw withoutToken(error, token);
     }
@@ -4451,9 +4475,18 @@ var newUlid = () => {
 
 // src/db/db.ts
 var RESERVED_NAMES = ["batch", "subscribe"];
+var ASYNC_BATCH = "the db.batch callback must be synchronous: read rows before db.batch, then queue writes on tx without await; nothing was written";
+var TX_CLOSED = "this tx is closed because its db.batch callback returned; queue every write inside the callback";
 var MAX_ATTEMPTS = 5;
 var BASE_DELAY_MS = 100;
 var pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+var report = (error) => {
+  if (typeof globalThis.reportError === "function") globalThis.reportError(error);
+  else
+    queueMicrotask(() => {
+      throw error;
+    });
+};
 var byCodeUnit2 = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 var store = (op, working, row) => {
   const text = serializeRow(row);
@@ -4474,6 +4507,11 @@ var apply = (ops, contents, actor, now) => {
     }
     const current = working.get(op.path) ?? null;
     if (current === null) throw new ConflictError(op.collection, op.id, null);
+    const committed = contents.get(op.path) ?? null;
+    if (op.ifUpdatedAt !== void 0 && committed !== null) {
+      const onBranch = parseRow(op.def, op.path, committed);
+      if (onBranch.updatedAt !== op.ifUpdatedAt) throw new ConflictError(op.collection, op.id, onBranch);
+    }
     permit(op, actor, createdByOf(current));
     if (op.action === "delete") {
       working.set(op.path, null);
@@ -4518,7 +4556,34 @@ var createDb = (config, forge) => {
     if (head === void 0 || heads.length > 1) throw new HeadMismatchError(heads[heads.length - 1] ?? "");
     return { head, contents: new Map(paths.map((path, index) => [path, snapshots[index]?.content ?? null])) };
   };
-  const write = async (ops, message) => {
+  const landed = async (before, changes) => {
+    try {
+      if (await forge.head() === before) return false;
+      const snapshots = await Promise.all(changes.map((change) => forge.readFile(change.path)));
+      return changes.every((change, index) => snapshots[index]?.content === change.content);
+    } catch {
+      return false;
+    }
+  };
+  const commit = async (head, message, changes) => {
+    try {
+      await forge.commit({ expectedHead: head, message, changes });
+    } catch (error) {
+      if (!(error instanceof ForgeError) || !await landed(head, changes)) throw error;
+    }
+  };
+  const announce = (ops) => {
+    for (const collection2 of new Set(ops.map((op) => op.collection))) {
+      for (const listener of listeners) {
+        try {
+          listener(collection2);
+        } catch (error) {
+          report(error);
+        }
+      }
+    }
+  };
+  const perform = async (ops, message) => {
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const actor = await whoami();
     const readPaths = [...new Set(ops.filter((op) => op.action !== "create").map((op) => op.path))];
@@ -4535,10 +4600,8 @@ var createDb = (config, forge) => {
           throw new ConflictError(owner.collection, owner.id, content === null ? null : parseRow(owner.def, path, content));
         }
         const { rows, changes } = apply(ops, contents, actor, now);
-        await forge.commit({ expectedHead: head, message, changes });
-        for (const collection2 of new Set(ops.map((op) => op.collection))) {
-          for (const listener of listeners) listener(collection2);
-        }
+        await commit(head, message, changes);
+        announce(ops);
         return rows;
       } catch (error) {
         if (!(error instanceof HeadMismatchError) || attempt === MAX_ATTEMPTS) throw error;
@@ -4547,17 +4610,24 @@ var createDb = (config, forge) => {
       }
     }
   };
-  const opFor = (collection2, def, action, id, fields) => ({
+  let queue = Promise.resolve();
+  const write = (ops, message) => {
+    const run = queue.then(() => perform(ops, message));
+    queue = run.catch(() => void 0);
+    return run;
+  };
+  const opFor = (collection2, def, action, id, fields, options = {}) => ({
     collection: collection2,
     def,
     id,
     path: rowPath(collection2, id),
     action,
-    fields
+    fields,
+    ifUpdatedAt: options.ifUpdatedAt
   });
   const collectionFor = (name, def) => {
-    const single = async (action, id, fields) => {
-      const [row] = await write([opFor(name, def, action, id, fields)], `${name}: ${action} ${id}`);
+    const single = async (action, id, fields, options) => {
+      const [row] = await write([opFor(name, def, action, id, fields, options)], `${name}: ${action} ${id}`);
       return row;
     };
     return {
@@ -4582,9 +4652,9 @@ var createDb = (config, forge) => {
         return content === null ? null : parseRow(def, path, content);
       },
       create: (input) => single("create", newUlid(), input),
-      update: (id, patch) => single("update", id, patch),
-      delete: async (id) => {
-        await single("delete", id, {});
+      update: (id, patch, options) => single("update", id, patch, options),
+      delete: async (id, options) => {
+        await single("delete", id, {}, options);
       },
       can: async (action, row) => refusal(def, { collection: name, id: "", action, createdBy: row?.createdBy ?? null }, await whoami()) === null
     };
@@ -4593,23 +4663,27 @@ var createDb = (config, forge) => {
   const collections = Object.fromEntries(defs.map(([name, def]) => [name, collectionFor(name, def)]));
   const batch = async (build) => {
     const ops = [];
+    let open = true;
+    const queueOp = (op) => {
+      if (!open) throw new ValidationError([{ path: "batch", message: TX_CLOSED }]);
+      ops.push(op);
+    };
     const tx = Object.fromEntries(
       defs.map(([name, def]) => [
         name,
         {
-          create: (input) => {
-            ops.push(opFor(name, def, "create", newUlid(), input));
-          },
-          update: (id, patch) => {
-            ops.push(opFor(name, def, "update", id, patch));
-          },
-          delete: (id) => {
-            ops.push(opFor(name, def, "delete", id, {}));
-          }
+          create: (input) => queueOp(opFor(name, def, "create", newUlid(), input)),
+          update: (id, patch, options) => queueOp(opFor(name, def, "update", id, patch, options)),
+          delete: (id, options) => queueOp(opFor(name, def, "delete", id, {}, options))
         }
       ])
     );
-    build(tx);
+    const returned = build(tx);
+    open = false;
+    if (returned instanceof Promise) {
+      returned.catch(() => void 0);
+      throw new ValidationError([{ path: "batch", message: ASYNC_BATCH }]);
+    }
     if (ops.length === 0) return [];
     const rows = await write(ops, `batch: ${ops.length} ${ops.length === 1 ? "change" : "changes"}`);
     return ops.map((op, index) => ({ collection: op.collection, id: op.id, row: rows[index] ?? null }));
@@ -4640,9 +4714,22 @@ var FILE_QUERY = branchQuery(
   ", $path: String!"
 );
 var DIR_QUERY = branchQuery(
-  `... on Commit { file(path: $path) { type object { ... on Tree { entries { name type object { ${BLOB_FIELDS} } } } } } }`,
+  "... on Commit { file(path: $path) { type object { ... on Tree { entries { name type oid } } } } }",
   ", $path: String!"
 );
+var BLOBS_PER_REQUEST = 100;
+var PARALLEL_REQUESTS = 4;
+async function inGroups(items, run) {
+  for (let start = 0; start < items.length; start += PARALLEL_REQUESTS) {
+    await Promise.all(items.slice(start, start + PARALLEL_REQUESTS).map(run));
+  }
+}
+var blobsQuery = (oids) => `
+  query ($owner: String!, $repo: String!) {
+    repository(owner: $owner, name: $repo) {
+      ${oids.map((oid, index) => `b${index}: object(oid: "${oid}") { ${BLOB_FIELDS} }`).join("\n      ")}
+    }
+  }`;
 var COMMIT_MUTATION = `
   mutation ($input: CreateCommitOnBranchInput!) {
     createCommitOnBranch(input: $input) {
@@ -4729,6 +4816,7 @@ function createGitHubForge(options) {
   const nameWithOwner = `${owner}/${repo}`;
   const branchVariables = { owner, repo, ref: `refs/heads/${branch}` };
   const send = createSend(apiUrl, token, nameWithOwner);
+  const texts = /* @__PURE__ */ new Map();
   const requestFailure = (errors) => {
     const reason = errors?.map((error) => error.message).join("; ") || "no data was returned";
     return new ForgeError(
@@ -4747,15 +4835,20 @@ function createGitHubForge(options) {
     }
     return body;
   };
-  const readBranch = async (query, variables) => {
-    const body = await graphql(query, { ...branchVariables, ...variables });
+  const readRepository = async (query, variables) => {
+    const body = await graphql(query, variables);
     if (body.errors?.some((error) => error.type === "NOT_FOUND")) {
       throw new ForgeError(notVisible(nameWithOwner));
     }
-    if (body.errors?.length || !body.data?.repository) {
+    const repository = body.data?.repository;
+    if (body.errors?.length || !repository) {
       throw requestFailure(body.errors);
     }
-    const target = body.data.repository.ref?.target;
+    return repository;
+  };
+  const readBranch = async (query, variables) => {
+    const repository = await readRepository(query, { ...branchVariables, ...variables });
+    const target = repository.ref?.target;
     if (!target) {
       throw new ForgeError(`branch "${branch}" was not found in ${nameWithOwner}; create it and push it to GitHub first`);
     }
@@ -4776,11 +4869,33 @@ function createGitHubForge(options) {
   const readDir = async (dir) => {
     const commit2 = await readBranch(DIR_QUERY, { path: dir });
     const blobs = (commit2.file?.object.entries ?? []).filter((entry) => entry.type === "blob");
-    const contents = await Promise.all(blobs.map((entry) => blobContent(entry.object)));
-    const files = {};
-    blobs.forEach((entry, index) => {
-      files[`${dir}/${entry.name}`] = contents[index] ?? "";
+    const unknown = [...new Set(blobs.map((entry) => entry.oid))].filter((oid) => !texts.has(oid));
+    const chunks = [];
+    for (let start = 0; start < unknown.length; start += BLOBS_PER_REQUEST) {
+      chunks.push(unknown.slice(start, start + BLOBS_PER_REQUEST));
+    }
+    const incomplete = [];
+    await inGroups(chunks, async (oids) => {
+      const repository = await readRepository(blobsQuery(oids), { owner, repo });
+      oids.forEach((oid, index) => {
+        const blob = repository[`b${index}`];
+        if (!blob) {
+          throw new ForgeError(`GitHub did not return blob ${oid} of ${nameWithOwner}; try again`);
+        }
+        if (blob.text !== null && !blob.isTruncated) {
+          texts.set(oid, blob.text);
+        } else {
+          incomplete.push(blob);
+        }
+      });
     });
+    await inGroups(incomplete, async (blob) => {
+      texts.set(blob.oid, await blobContent(blob));
+    });
+    const files = {};
+    for (const entry of blobs) {
+      files[`${dir}/${entry.name}`] = texts.get(entry.oid) ?? "";
+    }
     return { head: commit2.oid, files };
   };
   const readFile = async (path) => {

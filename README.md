@@ -61,12 +61,13 @@ pushed, so break things freely.
 
 | Path | What it is |
 |---|---|
-| `app/index.html`, `app/app.js` | The page. Plain HTML and JavaScript modules, no framework or build step |
+| `app/index.html`, `app/app.js`, `app/style.css` | The page. Plain HTML, CSS and JavaScript modules, no framework or build step |
 | `app/repostack.config.js` | Collections and their schemas |
 | `functions/*.js` | Background jobs, one per file |
 | `app/repostack.js` | The RepoStack library. Don't edit it |
 | `repostack.mjs` | The command line. Don't edit it |
 | `.agents/` | Docs and runbooks for AI agents. People can read them too |
+| `.claude/skills/` | A Claude Code skill that sends Claude to the design doc before it builds a screen |
 | `AGENTS.md` | One page on how this app's code works |
 
 ## Commands

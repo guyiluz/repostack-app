@@ -3,45 +3,59 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>RepoStack app</title>
+    <meta name="color-scheme" content="light dark" />
+    <title>Notes</title>
     <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <form id="sign-in" hidden>
-      <h1>Sign in</h1>
-      <p>
-        Paste a GitHub token that can read and write this repo.
-        <a id="create-token" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">Create a token</a>
-      </p>
-      <p>
-        Added as a collaborator to someone's personal repo?
-        <a id="create-classic-token" href="https://github.com/settings/tokens/new?scopes=repo" target="_blank" rel="noreferrer">Create a classic token</a>
-        instead.
-      </p>
-      <input name="username" autocomplete="username" aria-hidden="true" tabindex="-1" style="position: absolute; width: 1px; height: 1px; opacity: 0" />
-      <input name="token" type="password" autocomplete="current-password" aria-label="GitHub token" required />
-      <label><input name="remember" type="checkbox" /> Keep me signed in on this device</label>
-      <button>Sign in</button>
-    </form>
-    <main id="notes" hidden>
-      <header>
-        Signed in as <span id="user"></span>
-        <button id="sign-out" type="button">Sign out</button>
-      </header>
-      <h1>Notes</h1>
-      <form id="add-note">
-        <input name="text" aria-label="New note" required />
-        <button>Add</button>
+    <header class="app-header">
+      <span class="app-name">Notes</span>
+      <nav id="account" aria-label="Account" hidden>
+        <span>Signed in as <strong id="user"></strong></span>
+        <button id="refresh" type="button" class="secondary small">Refresh</button>
+        <button id="sign-out" type="button" class="secondary small">Sign out</button>
+      </nav>
+    </header>
+    <main>
+      <form id="sign-in" class="sign-in" hidden>
+        <h1>Sign in</h1>
+        <p>
+          Paste a GitHub token that can read and write this repo.
+          <a id="create-token" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">Create a token</a>
+        </p>
+        <p class="help">
+          Added as a collaborator to someone's personal repo?
+          <a id="create-classic-token" href="https://github.com/settings/tokens/new?scopes=repo" target="_blank" rel="noreferrer">Create a classic token</a>
+          instead.
+        </p>
+        <input name="username" autocomplete="username" aria-hidden="true" tabindex="-1" class="visually-hidden" />
+        <label for="token">GitHub token</label>
+        <input id="token" name="token" type="password" autocomplete="current-password" required />
+        <label class="check" hidden><input name="remember" type="checkbox" /> Keep me signed in on this device</label>
+        <button>Sign in</button>
       </form>
-      <ul id="note-list"></ul>
+      <section id="notes" hidden>
+        <h1>Notes</h1>
+        <form id="add-note" class="card" hidden>
+          <label for="note-text">New note</label>
+          <input id="note-text" name="text" required maxlength="500" aria-describedby="note-text-error" />
+          <p id="note-text-error" class="error"></p>
+          <button>Add note</button>
+        </form>
+        <p id="read-only" class="notice" hidden>You can read the notes but not add any.</p>
+        <p id="loading" class="skeleton" hidden>Loading notes…</p>
+        <p id="empty" class="empty" hidden>No notes yet.</p>
+        <ul id="note-list" class="list"></ul>
+      </section>
+      <p id="status" class="status" role="status"></p>
     </main>
-    <p id="status" role="status"></p>
     <script type="module">
       import { createClient } from './repostack.js'
       import config from './repostack.config.js'
       import { start } from './app.js'
 
-      start(document, await createClient({ config }))
+      start(document, createClient({ config }))
     </script>
   </body>
 </html>

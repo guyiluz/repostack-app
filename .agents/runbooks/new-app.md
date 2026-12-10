@@ -222,7 +222,7 @@ people ask for most:
 | The person wants | Tell them | Propose |
 |---|---|---|
 | Names, emails, phones or notes about people outside the team (candidates, customers) | Git keeps every version forever and everyone with access reads every row | Store only an id from the system that owns the data |
-| Only some people may approve, close or manage | Everyone who uses the app needs write, and write can do anything | Count actions by who created them, and say what that does not stop |
+| Only some people may approve, close or manage | GitHub roles are per repo: everyone who uses the app needs write, and by default write can change any row | Organization repo: give those people the Maintain role and put a rule on the collection, such as `create: 'maintain'` (`recipes.md`, "Approval by a role"). Say that a push breaking the rule is reverted seconds later, not blocked. Personal repo: only the owner is above write; suggest an organization |
 | People must not see each other's entries | Everyone who can write can read every row | A form service |
 | Email, chat or push messages | Nothing can send a message | Show it in the app |
 | Strangers or email sign-up | Every user needs a GitHub account with access | A hosted service |
@@ -242,6 +242,12 @@ Ask these, in one message:
    either.
 4. "Who should be able to use it, and can they change data or only look?"
    GitHub usernames or a team name. The answer can wait until step 19.
+5. "Should people be able to stay signed in on their own device? That
+   is safe only if the app gets its own web address (a custom domain),
+   or if every GitHub Pages site under `<owner>` is yours or trusted:
+   those sites share one browser storage, so any of them could read a
+   saved sign-in." The answer decides the "Keep me signed in" box in
+   step 10.
 
 Add a question only when the app needs it:
 
@@ -325,15 +331,21 @@ In guided mode, first show the person the collections, the screens and
 who can do what, and wait for a yes.
 
 Read `.agents/README.md`, then `data.md`,
-`html.md`, `functions.md` and `limits.md` next to it, and `recipes.md`
-when the app has a role. From the person's answer in step 7, edit:
+`html.md`, `design.md`, `functions.md` and `limits.md` next to it, and
+`recipes.md` when the app has a role, comments, links between
+collections, an export or pictures. From the person's answer in step 7, edit:
 
 - `app/repostack.config.js`: one collection per kind of record, each a
   `z.object(...)` with the fields the person described. A field that
   points at a person holds their GitHub login (`data.md`, "Users are
   GitHub logins").
 - `app/index.html` and `app/app.js`: the screens. Keep the sign-in form
-  and both token links. If the repo will be public (step 7), change
+  and both token links. The template ships the "Keep me signed in on
+  this device" box hidden. Show it, by removing the `hidden` attribute
+  from its `<label>` in `app/index.html`, only if the answer to question
+  5 of step 7 was yes because the app gets a custom domain or the owner
+  controls every Pages site under that account; otherwise leave it
+  hidden (`auth.md`, "Before you offer Keep me signed in"). If the repo will be public (step 7), change
   `scopes=repo` to `scopes=public_repo` in the classic token link in
   `app/app.js`, so friends' tokens cannot reach their private repos.
 - `functions/`: a job only if the person asked for something that

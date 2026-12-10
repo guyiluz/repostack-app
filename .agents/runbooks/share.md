@@ -14,8 +14,9 @@ unless the person asked for exactly that.
 | GitHub permission | API value | In the app |
 |---|---|---|
 | Read | `pull` | Sign in and see every row. Every write fails |
-| Write | `push` | Sign in, see, add, change and delete any row. Can also change the app's code and redeploy it |
-| Maintain, Admin | `maintain`, `admin` | Same as write, plus repo settings, plus what the collection rules keep for maintainers or admins |
+| Write | `push` | Sign in, see, add, change and delete any row the collection rules allow |
+| Maintain | `maintain` | Same as write, plus what the collection rules keep for maintainers |
+| Admin | `admin` | Everything: repo settings, every rule, and the only role that can change the app, deploy it and sync its jobs once [new-app.md](new-app.md) step 17 protected the branches |
 
 By default anyone with write can change any row; git history shows who
 did what. A collection can keep creating, changing or deleting rows for
@@ -30,14 +31,16 @@ Apps with roles (only leads approve, only the organizer closes a vote):
 give the leads the Maintain role and set the rule on the collection,
 for example `create: 'maintain'` (`.agents/recipes.md`, "Approval by a
 role"). Maintain exists only in an organization repo; on a personal repo
-only the owner is above write. Tell the person what the rule does and
-does not stop. To also stop others from changing the rules or the site,
-the owner can add a branch ruleset on `main` and `gh-pages` (repo
-Settings, Rules, Rulesets).
-Rulesets exempt roles and teams, not single people: in an organization,
-make a team of the leads and put it on the bypass list. Then only the
-leads can run `repostack deploy`. On a private repo rulesets need a paid
-plan.
+only the owner is above write: move the repo to an organization
+(step 7). Tell the person what the rule does and does not stop.
+
+The branch rulesets from [new-app.md](new-app.md) step 17 let only repo
+admins push `main` and `gh-pages`, so only admins can change the rules,
+the app or the site. Check they exist with
+`gh api repos/{owner}/{repo}/rulesets --jq '.[].name'`; on a private
+repo they need a paid plan. Rulesets exempt roles and teams, not single
+people: to let the leads deploy too, make them a team and add it to the
+bypass list of "RepoStack app code" (repo Settings, Rules, Rulesets).
 
 ## Ask the person first
 
@@ -61,9 +64,9 @@ gh repo view --json owner,isInOrganization
 - `true`: steps 2 to 4 apply. Read and write both work.
 - `false` (a personal account): every collaborator gets write; GitHub
   has no read-only collaborator on a personal repo. If the person wants
-  read-only users, tell them, and suggest moving the repo to an
-  organization (the owner does it in the repo settings under "Transfer
-  ownership"). Then skip step 3.
+  read-only users or leads with more rights than writers, tell them,
+  and suggest moving the repo to an organization (step 7). Then skip
+  step 3.
 
 ### 2. Add a person [ask in guided]
 
@@ -183,3 +186,73 @@ gh api --method DELETE repos/{owner}/{repo}/collaborators/<login>
 
 Check: step 5 no longer lists them. Removing someone also deletes their
 forks of the repo; say so before running it.
+
+### 7. Move the app to an organization [always ask]
+
+For read-only users, or leads with the Maintain role. Ask the person
+which organization, and get a clear yes: the repo, its issues and its
+history move; the site address changes; everyone signs in again.
+
+Check first:
+
+```sh
+gh repo view --json viewerPermission --jq .viewerPermission
+gh api user/memberships/orgs/<org> --jq .role
+gh api orgs/<org> --jq .plan.name
+gh repo view <org>/<app-name> --json name
+```
+
+Expect `ADMIN` (only a repo admin can transfer it); `admin`, or
+`member` when the organization lets members create repos; and an error
+from the last command (no repo of that name there yet). If the repo is private and the plan
+is `free`, the site stops working after the move: GitHub Pages on a
+private repo needs the Team plan. Ask the person (upgrade, or make it
+public with the plain explanation from [new-app.md](new-app.md)
+step 7) before going on.
+
+Run:
+
+```sh
+gh api --method POST repos/{owner}/{repo}/transfer -f new_owner=<org>
+```
+
+The same is in the repo settings on github.com, "Transfer ownership",
+if the person prefers to click. The move can take a minute.
+
+Check:
+
+```sh
+gh repo view <org>/<app-name> --json owner,isInOrganization
+```
+
+Expect the organization and `true`. Then point this folder at the new
+place and publish the site again, since its settings name the owner:
+
+```sh
+git remote set-url origin https://github.com/<org>/<app-name>.git
+git fetch origin
+node repostack.mjs deploy
+gh api repos/{owner}/{repo}/pages --jq .status
+gh api repos/{owner}/{repo}/rulesets --jq '.[].name'
+```
+
+GitHub does not redirect the old Pages address. The site is now
+`https://<org>.github.io/<app-name>/` (lowercase). If the Pages command
+fails, turn Pages on again with [new-app.md](new-app.md) steps 15 and
+16. If the rulesets are not both listed, run new-app.md step 17 again.
+
+Then:
+
+- Roles: people who had access keep it; check with step 5. Give the
+  leads the Maintain role, best as a team (step 3,
+  `-f permission=maintain`), and give read where the person wants
+  look-only users.
+- Sign-in: fine-grained tokens made for the personal account no longer
+  reach the repo. Send everyone the step 4 message with the new site
+  address and token link; the organization may have to approve the new
+  tokens. Classic tokens keep working.
+- "Keep me signed in": the site now shares `<org>.github.io` with the
+  organization's other Pages sites. Ask question 5 of
+  [new-app.md](new-app.md) step 7 again, and hide or show the box as
+  step 10 says (then [change-app.md](change-app.md) steps 5 and 6).
+- Update the site address in the app's `README.md` if it names one.

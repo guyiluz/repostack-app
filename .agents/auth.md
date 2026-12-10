@@ -39,7 +39,8 @@ app as a tool for a team, not for strangers.
 
 `createdBy` is not just a label. The validate workflow reverts any push to
 the `data` branch that adds a row whose `createdBy` is not the GitHub
-account that pushed, or that changes `createdBy` on an existing row (see
+account that pushed, unless the pusher is a repo admin (to move or restore
+rows), or that changes `createdBy` on an existing row (see
 [deploy.md](deploy.md), which also says how someone with the `workflow`
 scope can get around it).
 
@@ -140,8 +141,12 @@ involved.
   answer requests from a web page (no CORS), and the web flow needs a
   client secret. Both need a server, and RepoStack has none.
 - No users outside GitHub: no email and password, no magic links.
-- No per-row or per-collection rules. Anyone who can write can write
-  everything.
+- No rule that holds before a push. Collection rules (`create`,
+  `update`, `delete`: `'write'`, `'creator'`, `'maintain'`, `'admin'`)
+  stop writes in the app, and the validate workflow reverts a push that
+  breaks one seconds after it lands ([data.md](data.md), "Who can change
+  a row"). Nothing finer: no rule per field or on a row's values, and no
+  roles but GitHub's.
 - No public read access to a private repo's data. The Pages site is
   public, but the data is only readable with a token.
 - No private data in a public repo. Anyone can read it, with or without

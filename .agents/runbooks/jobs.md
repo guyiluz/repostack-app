@@ -34,9 +34,15 @@ Check:
 
 ```sh
 git status --short
+gh repo view --json viewerPermission --jq .viewerPermission
 ```
 
-Expect no output.
+Expect no output from `git status`, then `ADMIN`. After
+[new-app.md](new-app.md) step 17 only repo admins can push `main`, and
+step 4 pushes it. If it prints `WRITE` or `MAINTAIN`, stop and tell the
+person: the repo owner does this, or makes them an admin.
+`gh api repos/{owner}/{repo}/collaborators --jq '.[] | select(.role_name == "admin") | .login'`
+lists the admins.
 
 ### 2. Write the job
 
@@ -75,13 +81,17 @@ git status --short .github
 git log --oneline -1 data
 ```
 
-`functions sync` writes `.github/workflows/repostack-fn-<name>.yml` in
-your working tree and commits the workflow files the `data` branch needs
-to the local `data` branch. A cron job's workflow lives on `main`, a
-change job's on `data`. If it reports a problem with the name, the cron
+`functions sync` writes a cron job's workflow,
+`.github/workflows/repostack-fn-<name>.yml`, in your working tree for
+`main`. A change job is not a file of its own: it is the job
+`fn-<name>` inside `repostack-validate.yml` on `data`, which runs only
+after the push passed validation. `functions sync` commits that file to
+the local `data` branch. If it reports a problem with the name, the cron
 or the collection, fix the file and run it again.
 
 ### 4. Publish [ask in guided]
+
+Needs a repo admin (step 1).
 
 Run:
 
@@ -114,26 +124,27 @@ job that writes a summary for a period still going on must update its
 row on the next run, not skip it, or this early run freezes it
 (`.agents/recipes.md`, "Weekly summary job").
 
-Run:
+Run, for a cron job:
 
 ```sh
 gh workflow run repostack-fn-<name>.yml
 ```
 
-Check:
+Check, for a cron job:
 
 ```sh
 gh run list --workflow repostack-fn-<name>.yml --limit 5
 ```
 
-For a change job, whose workflow is on the `data` branch, list by branch
-instead:
+Check, for a change job (it runs inside the validate workflow):
 
 ```sh
-gh run list --branch data --limit 5
+gh run list --workflow repostack-validate.yml --limit 5
 ```
 
-Expect a run named `repostack fn <name>`. Wait for it to finish, then
+Expect a run named `repostack fn <name>` for a cron job, or a
+`repostack validate` run whose `fn-<name>` job ran (it is skipped when
+the push did not touch its collection). Wait for it to finish, then
 read its result:
 
 ```sh

@@ -25,10 +25,16 @@ Check:
 
 ```sh
 git status --short
+gh repo view --json viewerPermission --jq .viewerPermission
 ```
 
-Expect no output. If files are changed, commit or finish that work
-first.
+Expect no output from `git status`; if files are changed, commit or
+finish that work first. Then expect `ADMIN`. After
+[new-app.md](new-app.md) step 17 only repo admins can push `main` and
+deploy, and step 4 does both. If it prints `WRITE` or `MAINTAIN`, stop
+and tell the person: the repo owner does this, or makes them an admin.
+`gh api repos/{owner}/{repo}/collaborators --jq '.[] | select(.role_name == "admin") | .login'`
+lists the admins.
 
 ### 2. Copy the newer files [ask in guided]
 
@@ -75,9 +81,30 @@ git status --short
 workflows when the new version changed them. Then follow "Check your
 work" in `.agents/html.md` with `node repostack.mjs dev`. If something
 broke, read what changed in `.agents/` (`git diff .agents/`) and fix the
-app, or undo the upgrade with `git checkout -- .` and stop.
+app, or undo the upgrade and stop.
+
+Undo: `functions sync` also committed to the local `data` branch and
+may have written new workflow files, so put all three back:
+
+```sh
+git checkout -- .
+git clean -n -- .github/workflows .agents
+git clean -f -- .github/workflows .agents
+git branch -f data origin/data
+```
+
+`git clean -n` lists the untracked files the upgrade added; they are
+RepoStack's, not the person's. Run the `-f` line only when that list
+has nothing but `repostack-*.yml` and `.agents/` files. `git branch -f data origin/data` drops the local
+commit `functions sync` made on `data`; it is safe because step 1
+fetched `data` and nothing here pushed it. If it says `data` is checked
+out in a worktree, remove that worktree first. Check: `git status
+--short` prints nothing and `git rev-parse data origin/data` prints the
+same commit twice.
 
 ### 4. Publish [ask in guided]
+
+Needs a repo admin (step 1).
 
 Run:
 

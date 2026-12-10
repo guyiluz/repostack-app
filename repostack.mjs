@@ -8015,6 +8015,7 @@ import { promisify as promisify2 } from "util";
 var BRIDGE_PREFIX = "/__repostack/";
 
 // src/forge/http/handler.ts
+var LOCAL_HOSTS = ["127.0.0.1", "localhost"];
 function createForgeHandler(forge) {
   const operations = {
     head: () => forge.head(),
@@ -8029,17 +8030,49 @@ function createForgeHandler(forge) {
       next();
       return;
     }
+    const refused = refusalOf(req);
+    if (refused !== null) {
+      sendError(res, 403, new ForgeError(refused));
+      return;
+    }
     const name = pathname.slice(BRIDGE_PREFIX.length);
     if (!isOperation(operations, name)) {
       sendError(res, 404, new ForgeError(`no repostack operation ${name}`));
       return;
     }
     const operation = operations[name];
-    readBody(req).then((body) => operation(JSON.parse(body))).then(
-      (result) => send(res, 200, result),
-      (error) => sendError(res, error instanceof HeadMismatchError ? 409 : 500, toRepoStackError(error))
-    );
+    readBody(req).then((body) => JSON.parse(body)).then((args) => {
+      const outside = name === "commit" ? outsideData(args) : void 0;
+      if (outside !== void 0) {
+        sendError(res, 403, new ForgeError(`the dev bridge only writes files under ${DATA_ROOT}/, not "${outside}"`));
+        return;
+      }
+      return operation(args).then((result) => send(res, 200, result));
+    }).catch((error) => sendError(res, error instanceof HeadMismatchError ? 409 : 500, toRepoStackError(error)));
   };
+}
+function refusalOf(req) {
+  const host = req.headers.host ?? "";
+  const allowed = LOCAL_HOSTS.map((name) => `${name}:${req.socket.localPort ?? ""}`);
+  if (!allowed.includes(host)) {
+    return `the dev bridge answers only requests to ${allowed.join(" or ")}, not to "${host}"; open the app at the address repostack dev printed`;
+  }
+  const origin = req.headers.origin;
+  if (origin !== void 0 && origin !== `http://${host}`) {
+    return `the dev bridge answers only pages served by repostack dev itself, not "${origin}"`;
+  }
+  const type = (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase();
+  if (type !== "application/json") {
+    return `the dev bridge needs Content-Type: application/json, got "${req.headers["content-type"] ?? ""}"`;
+  }
+  return null;
+}
+function outsideData(args) {
+  const changes = args?.changes;
+  return (Array.isArray(changes) ? changes : []).map((change) => String(change.path)).find((path) => {
+    const segments = path.split("/");
+    return segments.length < 2 || segments[0] !== DATA_ROOT || segments.some((segment) => ["", ".", ".."].includes(segment));
+  });
 }
 function isOperation(operations, name) {
   return Object.hasOwn(operations, name);
@@ -8097,12 +8130,12 @@ function createGitForge({ cwd, branch, identity }) {
     child.stdin.on("error", () => void 0);
     child.stdin.end(call.input ?? "");
   });
-  const git4 = async (args, call = {}) => {
+  const git5 = async (args, call = {}) => {
     const result = await attempt(args, call);
     if (result.code !== 0) throw new ForgeError(`git ${args[0]} failed: ${result.stderr.trim()}`);
     return result.stdout;
   };
-  const text = async (args, call = {}) => (await git4(args, call)).toString("utf8").trim();
+  const text = async (args, call = {}) => (await git5(args, call)).toString("utf8").trim();
   const head = async () => {
     const result = await attempt(["rev-parse", "--verify", "--quiet", ref]);
     if (result.code === 1 && result.stdout.length === 0) return EMPTY_HEAD;
@@ -8112,14 +8145,14 @@ function createGitForge({ cwd, branch, identity }) {
   const readBlobs2 = async (commit, path) => {
     const files = /* @__PURE__ */ new Map();
     if (commit === EMPTY_HEAD) return files;
-    const listing = (await git4(["ls-tree", "-z", "--full-tree", commit, "--", path])).toString("utf8");
+    const listing = (await git5(["ls-tree", "-z", "--full-tree", commit, "--", path])).toString("utf8");
     const blobs = listing.split("\0").filter((entry) => entry !== "").map((entry) => {
       const tab = entry.indexOf("	");
       const [, type, oid = ""] = entry.slice(0, tab).split(" ");
       return { type, oid, path: entry.slice(tab + 1) };
     }).filter((entry) => entry.type === "blob");
     if (blobs.length === 0) return files;
-    const batch = await git4(["cat-file", "--batch"], { input: blobs.map((blob) => `${blob.oid}
+    const batch = await git5(["cat-file", "--batch"], { input: blobs.map((blob) => `${blob.oid}
 `).join("") });
     let offset = 0;
     for (const blob of blobs) {
@@ -8134,8 +8167,8 @@ function createGitForge({ cwd, branch, identity }) {
     const scratch = await mkdtemp4(join5(tmpdir4(), "repostack-index-"));
     const env = { GIT_INDEX_FILE: join5(scratch, "index") };
     try {
-      if (expectedHead !== EMPTY_HEAD) await git4(["read-tree", expectedHead], { env });
-      await git4(["update-index", "--add", ...args], { env });
+      if (expectedHead !== EMPTY_HEAD) await git5(["read-tree", expectedHead], { env });
+      await git5(["update-index", "--add", ...args], { env });
       const tree = await text(["write-tree"], { env });
       const parents = expectedHead === EMPTY_HEAD ? [] : ["-p", expectedHead];
       return await text(["commit-tree", tree, ...parents], { input: message, env: author });
@@ -8306,7 +8339,9 @@ var dev = {
     `Start over from the real data: git fetch origin ${DATA_BRANCH}:${DATA_BRANCH} && git branch -f ${DEV_BRANCH} ${DATA_BRANCH}`,
     "You are signed in as your GitHub account (from: gh api user). Without gh it falls back to git user.name",
     "and prints a warning. --as <login> signs in as someone else instead, to try the app as them; their",
-    `rows stay on ${DEV_BRANCH} like yours. Only this machine can connect (127.0.0.1).`,
+    `rows stay on ${DEV_BRANCH} like yours. Only this machine can connect (127.0.0.1). The bridge answers 403 unless`,
+    "the request goes to 127.0.0.1:<port> or localhost:<port> from the same origin (or no Origin) with",
+    "Content-Type: application/json, and it commits only files under data/.",
     "Your role is admin, as the owner of the repository; with --as it is write. --role <role> sets it to",
     "read, triage, write, maintain or admin, to try the row rules in app/repostack.config.js as that role.",
     `Refuses to start while the ${DEV_BRANCH} branch is checked out in this repository or one of its worktrees.`,
@@ -8352,6 +8387,7 @@ var dev = {
 };
 
 // src/cli/commands/functions.ts
+import { realpath } from "fs/promises";
 import { join as join7, resolve as resolve3 } from "path";
 
 // src/db/ulid.ts
@@ -8391,9 +8427,18 @@ var newUlid = () => {
 
 // src/db/db.ts
 var RESERVED_NAMES = ["batch", "subscribe"];
+var ASYNC_BATCH = "the db.batch callback must be synchronous: read rows before db.batch, then queue writes on tx without await; nothing was written";
+var TX_CLOSED = "this tx is closed because its db.batch callback returned; queue every write inside the callback";
 var MAX_ATTEMPTS = 5;
 var BASE_DELAY_MS = 100;
 var pause = (ms) => new Promise((resolve5) => setTimeout(resolve5, ms));
+var report = (error) => {
+  if (typeof globalThis.reportError === "function") globalThis.reportError(error);
+  else
+    queueMicrotask(() => {
+      throw error;
+    });
+};
 var byCodeUnit2 = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 var store = (op, working, row) => {
   const text = serializeRow(row);
@@ -8414,6 +8459,11 @@ var apply = (ops, contents, actor, now) => {
     }
     const current = working.get(op.path) ?? null;
     if (current === null) throw new ConflictError(op.collection, op.id, null);
+    const committed = contents.get(op.path) ?? null;
+    if (op.ifUpdatedAt !== void 0 && committed !== null) {
+      const onBranch = parseRow(op.def, op.path, committed);
+      if (onBranch.updatedAt !== op.ifUpdatedAt) throw new ConflictError(op.collection, op.id, onBranch);
+    }
     permit(op, actor, createdByOf(current));
     if (op.action === "delete") {
       working.set(op.path, null);
@@ -8458,7 +8508,34 @@ var createDb = (config, forge) => {
     if (head === void 0 || heads.length > 1) throw new HeadMismatchError(heads[heads.length - 1] ?? "");
     return { head, contents: new Map(paths.map((path, index) => [path, snapshots[index]?.content ?? null])) };
   };
-  const write = async (ops, message) => {
+  const landed = async (before, changes) => {
+    try {
+      if (await forge.head() === before) return false;
+      const snapshots = await Promise.all(changes.map((change) => forge.readFile(change.path)));
+      return changes.every((change, index) => snapshots[index]?.content === change.content);
+    } catch {
+      return false;
+    }
+  };
+  const commit = async (head, message, changes) => {
+    try {
+      await forge.commit({ expectedHead: head, message, changes });
+    } catch (error) {
+      if (!(error instanceof ForgeError) || !await landed(head, changes)) throw error;
+    }
+  };
+  const announce = (ops) => {
+    for (const collection2 of new Set(ops.map((op) => op.collection))) {
+      for (const listener of listeners) {
+        try {
+          listener(collection2);
+        } catch (error) {
+          report(error);
+        }
+      }
+    }
+  };
+  const perform = async (ops, message) => {
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const actor = await whoami();
     const readPaths = [...new Set(ops.filter((op) => op.action !== "create").map((op) => op.path))];
@@ -8475,10 +8552,8 @@ var createDb = (config, forge) => {
           throw new ConflictError(owner.collection, owner.id, content === null ? null : parseRow(owner.def, path, content));
         }
         const { rows, changes } = apply(ops, contents, actor, now);
-        await forge.commit({ expectedHead: head, message, changes });
-        for (const collection2 of new Set(ops.map((op) => op.collection))) {
-          for (const listener of listeners) listener(collection2);
-        }
+        await commit(head, message, changes);
+        announce(ops);
         return rows;
       } catch (error) {
         if (!(error instanceof HeadMismatchError) || attempt === MAX_ATTEMPTS) throw error;
@@ -8487,17 +8562,24 @@ var createDb = (config, forge) => {
       }
     }
   };
-  const opFor = (collection2, def, action, id, fields) => ({
+  let queue = Promise.resolve();
+  const write = (ops, message) => {
+    const run4 = queue.then(() => perform(ops, message));
+    queue = run4.catch(() => void 0);
+    return run4;
+  };
+  const opFor = (collection2, def, action, id, fields, options = {}) => ({
     collection: collection2,
     def,
     id,
     path: rowPath(collection2, id),
     action,
-    fields
+    fields,
+    ifUpdatedAt: options.ifUpdatedAt
   });
   const collectionFor = (name, def) => {
-    const single = async (action, id, fields) => {
-      const [row] = await write([opFor(name, def, action, id, fields)], `${name}: ${action} ${id}`);
+    const single = async (action, id, fields, options) => {
+      const [row] = await write([opFor(name, def, action, id, fields, options)], `${name}: ${action} ${id}`);
       return row;
     };
     return {
@@ -8522,9 +8604,9 @@ var createDb = (config, forge) => {
         return content === null ? null : parseRow(def, path, content);
       },
       create: (input) => single("create", newUlid(), input),
-      update: (id, patch) => single("update", id, patch),
-      delete: async (id) => {
-        await single("delete", id, {});
+      update: (id, patch, options) => single("update", id, patch, options),
+      delete: async (id, options) => {
+        await single("delete", id, {}, options);
       },
       can: async (action, row) => refusal(def, { collection: name, id: "", action, createdBy: row?.createdBy ?? null }, await whoami()) === null
     };
@@ -8533,23 +8615,27 @@ var createDb = (config, forge) => {
   const collections = Object.fromEntries(defs.map(([name, def]) => [name, collectionFor(name, def)]));
   const batch = async (build) => {
     const ops = [];
+    let open = true;
+    const queueOp = (op) => {
+      if (!open) throw new ValidationError([{ path: "batch", message: TX_CLOSED }]);
+      ops.push(op);
+    };
     const tx = Object.fromEntries(
       defs.map(([name, def]) => [
         name,
         {
-          create: (input) => {
-            ops.push(opFor(name, def, "create", newUlid(), input));
-          },
-          update: (id, patch) => {
-            ops.push(opFor(name, def, "update", id, patch));
-          },
-          delete: (id) => {
-            ops.push(opFor(name, def, "delete", id, {}));
-          }
+          create: (input) => queueOp(opFor(name, def, "create", newUlid(), input)),
+          update: (id, patch, options) => queueOp(opFor(name, def, "update", id, patch, options)),
+          delete: (id, options) => queueOp(opFor(name, def, "delete", id, {}, options))
         }
       ])
     );
-    build(tx);
+    const returned = build(tx);
+    open = false;
+    if (returned instanceof Promise) {
+      returned.catch(() => void 0);
+      throw new ValidationError([{ path: "batch", message: ASYNC_BATCH }]);
+    }
     if (ops.length === 0) return [];
     const rows = await write(ops, `batch: ${ops.length} ${ops.length === 1 ? "change" : "changes"}`);
     return ops.map((op, index) => ({ collection: op.collection, id: op.id, row: rows[index] ?? null }));
@@ -8580,9 +8666,22 @@ var FILE_QUERY = branchQuery(
   ", $path: String!"
 );
 var DIR_QUERY = branchQuery(
-  `... on Commit { file(path: $path) { type object { ... on Tree { entries { name type object { ${BLOB_FIELDS} } } } } } }`,
+  "... on Commit { file(path: $path) { type object { ... on Tree { entries { name type oid } } } } }",
   ", $path: String!"
 );
+var BLOBS_PER_REQUEST = 100;
+var PARALLEL_REQUESTS = 4;
+async function inGroups(items, run4) {
+  for (let start = 0; start < items.length; start += PARALLEL_REQUESTS) {
+    await Promise.all(items.slice(start, start + PARALLEL_REQUESTS).map(run4));
+  }
+}
+var blobsQuery = (oids) => `
+  query ($owner: String!, $repo: String!) {
+    repository(owner: $owner, name: $repo) {
+      ${oids.map((oid, index) => `b${index}: object(oid: "${oid}") { ${BLOB_FIELDS} }`).join("\n      ")}
+    }
+  }`;
 var COMMIT_MUTATION = `
   mutation ($input: CreateCommitOnBranchInput!) {
     createCommitOnBranch(input: $input) {
@@ -8686,6 +8785,7 @@ function createGitHubForge(options) {
   const nameWithOwner = `${owner}/${repo}`;
   const branchVariables = { owner, repo, ref: `refs/heads/${branch}` };
   const send2 = createSend(apiUrl, token, nameWithOwner);
+  const texts = /* @__PURE__ */ new Map();
   const requestFailure = (errors) => {
     const reason = errors?.map((error) => error.message).join("; ") || "no data was returned";
     return new ForgeError(
@@ -8704,15 +8804,20 @@ function createGitHubForge(options) {
     }
     return body;
   };
-  const readBranch = async (query, variables) => {
-    const body = await graphql(query, { ...branchVariables, ...variables });
+  const readRepository = async (query, variables) => {
+    const body = await graphql(query, variables);
     if (body.errors?.some((error) => error.type === "NOT_FOUND")) {
       throw new ForgeError(notVisible(nameWithOwner));
     }
-    if (body.errors?.length || !body.data?.repository) {
+    const repository = body.data?.repository;
+    if (body.errors?.length || !repository) {
       throw requestFailure(body.errors);
     }
-    const target = body.data.repository.ref?.target;
+    return repository;
+  };
+  const readBranch = async (query, variables) => {
+    const repository = await readRepository(query, { ...branchVariables, ...variables });
+    const target = repository.ref?.target;
     if (!target) {
       throw new ForgeError(`branch "${branch}" was not found in ${nameWithOwner}; create it and push it to GitHub first`);
     }
@@ -8733,11 +8838,33 @@ function createGitHubForge(options) {
   const readDir = async (dir) => {
     const commit2 = await readBranch(DIR_QUERY, { path: dir });
     const blobs = (commit2.file?.object.entries ?? []).filter((entry) => entry.type === "blob");
-    const contents = await Promise.all(blobs.map((entry) => blobContent(entry.object)));
-    const files = {};
-    blobs.forEach((entry, index) => {
-      files[`${dir}/${entry.name}`] = contents[index] ?? "";
+    const unknown = [...new Set(blobs.map((entry) => entry.oid))].filter((oid) => !texts.has(oid));
+    const chunks = [];
+    for (let start = 0; start < unknown.length; start += BLOBS_PER_REQUEST) {
+      chunks.push(unknown.slice(start, start + BLOBS_PER_REQUEST));
+    }
+    const incomplete = [];
+    await inGroups(chunks, async (oids) => {
+      const repository = await readRepository(blobsQuery(oids), { owner, repo });
+      oids.forEach((oid, index) => {
+        const blob = repository[`b${index}`];
+        if (!blob) {
+          throw new ForgeError(`GitHub did not return blob ${oid} of ${nameWithOwner}; try again`);
+        }
+        if (blob.text !== null && !blob.isTruncated) {
+          texts.set(oid, blob.text);
+        } else {
+          incomplete.push(blob);
+        }
+      });
     });
+    await inGroups(incomplete, async (blob) => {
+      texts.set(blob.oid, await blobContent(blob));
+    });
+    const files = {};
+    for (const entry of blobs) {
+      files[`${dir}/${entry.name}`] = texts.get(entry.oid) ?? "";
+    }
     return { head: commit2.oid, files };
   };
   const readFile4 = async (path) => {
@@ -8813,6 +8940,8 @@ var REPORT_FILE = '"$RUNNER_TEMP/repostack-validate-report.txt"';
 var GUARD_REPORT_FILE = '"$RUNNER_TEMP/repostack-guard-report.txt"';
 var GUARD_CRON = "17 */6 * * *";
 var GUARD_ISSUE = "RepoStack: the scheduled check of the data branch failed";
+var VALIDATE_ISSUE = "RepoStack: invalid data pushed to $GITHUB_REF_NAME";
+var WRITE_PERMISSIONS = { contents: "write", issues: "write" };
 var BASE_ENV = { GITHUB_TOKEN: TOKEN, [DATA_DIR_ENV]: DATA_DIR };
 var PUSH_ENV = {
   ...BASE_ENV,
@@ -8830,43 +8959,50 @@ var setupSteps = (checkouts) => [
 ];
 var queued = (group) => ({ group, "cancel-in-progress": false, queue: "max" });
 var render = (workflow) => (0, import_yaml.stringify)(workflow, { lineWidth: 0 });
-var functionWorkflow = ({ name, on }) => {
-  const pushed = "change" in on;
-  return render({
-    name: `repostack fn ${name}`,
-    on: pushed ? { push: { branches: [DATA_BRANCH2], paths: [`${DATA_ROOT}/${on.change}/**`] } } : { schedule: [{ cron: on.cron }], workflow_dispatch: {} },
-    permissions: { contents: "write" },
-    concurrency: queued(`repostack-fn-${name}`),
-    jobs: {
-      run: {
-        "runs-on": "ubuntu-latest",
-        steps: [
-          ...setupSteps(
-            pushed ? [CODE_AT_DEFAULT_BRANCH, PUSHED_DATA] : [
-              { uses: "actions/checkout@v7" },
-              { uses: "actions/checkout@v7", with: { ref: DATA_BRANCH2, path: DATA_DIR } }
-            ]
-          ),
-          {
-            run: `node repostack.mjs functions run ${name}`,
-            env: pushed ? PUSH_ENV : { ...BASE_ENV, [DATA_BRANCH_ENV]: DATA_BRANCH2 }
-          }
-        ]
-      }
+var functionSteps = (name, checkouts, env) => [
+  ...setupSteps(checkouts),
+  { run: `node repostack.mjs functions run ${name}`, env }
+];
+var cronWorkflow = (name, cron) => render({
+  name: `repostack fn ${name}`,
+  on: { schedule: [{ cron }], workflow_dispatch: {} },
+  permissions: WRITE_PERMISSIONS,
+  concurrency: queued(`repostack-fn-${name}`),
+  jobs: {
+    run: {
+      "runs-on": "ubuntu-latest",
+      steps: functionSteps(
+        name,
+        [{ uses: "actions/checkout@v7" }, { uses: "actions/checkout@v7", with: { ref: DATA_BRANCH2, path: DATA_DIR } }],
+        { ...BASE_ENV, [DATA_BRANCH_ENV]: DATA_BRANCH2 }
+      )
     }
-  });
-};
-var validateWorkflow = () => render({
+  }
+});
+var changeJob = (name, collection2) => ({
+  needs: "validate",
+  if: `contains(fromJSON(needs.validate.outputs.collections || '[]'), '${collection2}')`,
+  "runs-on": "ubuntu-latest",
+  steps: functionSteps(name, [CODE_AT_DEFAULT_BRANCH, PUSHED_DATA], PUSH_ENV)
+});
+var openOrComment = (title, reportFile) => [
+  `open=$(gh issue list --state open --search "in:title \\"${title}\\"" --json number --jq '.[0].number')`,
+  `if [ -z "$open" ]; then gh issue create --title "${title}" --body-file ${reportFile}; else gh issue comment "$open" --body-file ${reportFile}; fi`,
+  ""
+].join("\n");
+var validateWorkflow = (changes) => render({
   name: "repostack validate",
   on: { push: { branches: [DATA_BRANCH2] } },
-  permissions: { contents: "write", issues: "write" },
+  permissions: WRITE_PERMISSIONS,
   concurrency: queued("repostack-validate"),
   jobs: {
     validate: {
       "runs-on": "ubuntu-latest",
+      outputs: { collections: "${{ steps.validate.outputs.collections }}" },
       steps: [
         ...setupSteps([CODE_AT_DEFAULT_BRANCH, PUSHED_DATA]),
         {
+          id: "validate",
           run: `set -o pipefail
 node repostack.mjs validate --revert 2>&1 | tee ${REPORT_FILE}
 `,
@@ -8874,12 +9010,12 @@ node repostack.mjs validate --revert 2>&1 | tee ${REPORT_FILE}
         },
         {
           if: "failure()",
-          run: `gh issue create --title "RepoStack: invalid data pushed to $GITHUB_REF_NAME" --body-file ${REPORT_FILE}
-`,
+          run: openOrComment(VALIDATE_ISSUE, REPORT_FILE),
           env: { GH_TOKEN: TOKEN }
         }
       ]
-    }
+    },
+    ...Object.fromEntries(changes.map(({ name, collection: collection2 }) => [`fn-${name}`, changeJob(name, collection2)]))
   }
 });
 var guardWorkflow = () => render({
@@ -8893,13 +9029,13 @@ var guardWorkflow = () => render({
       steps: [
         ...setupSteps([
           { uses: "actions/checkout@v7" },
-          { uses: "actions/checkout@v7", with: { ref: DATA_BRANCH2, path: DATA_DIR } }
+          { uses: "actions/checkout@v7", with: { ref: DATA_BRANCH2, path: DATA_DIR, "fetch-depth": 0 } }
         ]),
         {
           run: `set -o pipefail
 node repostack.mjs validate --guard 2>&1 | tee ${GUARD_REPORT_FILE}
 `,
-          env: { [DATA_DIR_ENV]: DATA_DIR }
+          env: { GITHUB_TOKEN: TOKEN, [DATA_DIR_ENV]: DATA_DIR }
         },
         {
           if: "failure()",
@@ -8933,13 +9069,13 @@ var generateWorkflows = ({ functions, config }) => {
     (spec) => problemsOf(spec, config).map((message) => ({ path: `functions/${spec.name}`, message }))
   );
   if (issues.length > 0) throw new ValidationError(issues);
+  const changes = functions.flatMap(({ name, on }) => "change" in on ? [{ name, collection: on.change }] : []);
   const generated = {
     main: { [`${WORKFLOW_DIR2}/repostack-guard.yml`]: guardWorkflow() },
-    data: { [`${WORKFLOW_DIR2}/repostack-validate.yml`]: validateWorkflow() }
+    data: { [`${WORKFLOW_DIR2}/repostack-validate.yml`]: validateWorkflow(changes) }
   };
-  for (const spec of functions) {
-    const branch = "change" in spec.on ? generated.data : generated.main;
-    branch[`${WORKFLOW_DIR2}/repostack-fn-${spec.name}.yml`] = functionWorkflow(spec);
+  for (const { name, on } of functions) {
+    if ("cron" in on) generated.main[`${WORKFLOW_DIR2}/repostack-fn-${name}.yml`] = cronWorkflow(name, on.cron);
   }
   return generated;
 };
@@ -8954,22 +9090,33 @@ var planSync = ({ existing, generated }) => ({
 // src/cli/commands/functions.ts
 var generatedWorkflows = (functions, config) => generateWorkflows({ functions: functions.map(({ name, on }) => ({ name, on })), config });
 var SYNC_MESSAGE = "Sync RepoStack workflows";
+var workflowRoot = async (root) => {
+  const top = await repositoryRoot(root);
+  if (await realpath(top) !== await realpath(root)) {
+    throw new CommandError(
+      `${root} is not the root of its git repository (${top}); the generated workflows run node repostack.mjs from the repository root`,
+      `make the app folder its own repository, or move app/, functions/ and repostack.mjs to ${top}, then run the command again there`
+    );
+  }
+  return top;
+};
 var functionsSync = {
   name: "functions sync",
   positionals: [],
   summary: "Write the GitHub Actions workflows for functions/ to .github/workflows and the data branch",
   details: [
-    "Loads every functions/*.js file and app/repostack.config.js and generates one workflow per function",
-    "plus the validation workflow. Cron workflows go to .github/workflows in your working tree (commit them);",
-    "change workflows and the validation workflow are committed to the local data branch through a temporary",
-    "git worktree. Stale repostack-*.yml files are removed; other workflow files are left alone.",
-    "Your current branch, index and other files are never touched.",
+    "Loads every functions/*.js file and app/repostack.config.js and generates the workflows. Each cron function",
+    "and the scheduled check get a workflow in .github/workflows in your working tree (commit them). The validation",
+    "workflow, with one job per change function that runs after validate passes, is committed to the local data",
+    "branch through a temporary git worktree. Stale repostack-*.yml files are removed; other workflow files are",
+    "left alone. Your current branch, index and other files are never touched. Refuses when the app folder is not",
+    "the root of its git repository: the generated workflows run from the root.",
     'Then publish: git add .github/workflows && git commit -m "Sync RepoStack workflows" && git push && git push origin data'
   ],
   options: {},
   run: async ({ cwd }) => {
     const { root, config } = await loadProject(cwd);
-    const top = await repositoryRoot(root);
+    const top = await workflowRoot(root);
     await requireDataBranch(top);
     await requireBranchFree(top, DATA_BRANCH);
     const generated = generatedWorkflows(await projectFunctions(root), config);
@@ -9053,55 +9200,14 @@ var functionsRun = {
 };
 
 // src/cli/commands/init-data.ts
-import { mkdtemp as mkdtemp5, rm as rm5 } from "fs/promises";
-import { tmpdir as tmpdir5 } from "os";
-import { join as join8 } from "path";
-var initData = {
-  name: "init-data",
-  positionals: [],
-  summary: "Create the local data branch with its workflows",
-  details: [
-    `Creates the local "${DATA_BRANCH}" branch as a new root commit holding the validation workflow and one`,
-    "workflow per change function, through a temporary git worktree; your checkout is never touched.",
-    "Does nothing when the branch already exists (then use: node repostack.mjs functions sync).",
-    `Then publish it: git push origin ${DATA_BRANCH}`
-  ],
-  options: {},
-  run: async ({ cwd }) => {
-    const { root, config } = await loadProject(cwd);
-    const top = await repositoryRoot(root);
-    if (await dataBranchExists(top)) {
-      process.stdout.write(
-        `The ${DATA_BRANCH} branch already exists; nothing to do. To update its workflows run: node repostack.mjs functions sync
-`
-      );
-      return;
-    }
-    const generated = generatedWorkflows(await projectFunctions(root), config);
-    const dir = await mkdtemp5(join8(tmpdir5(), "repostack-data-"));
-    try {
-      await git3(top, ["worktree", "add", "--quiet", "--orphan", "-b", DATA_BRANCH, dir]);
-      await applyPlan(dir, planSync({ existing: {}, generated: generated.data }));
-      await git3(dir, ["add", "-A"]);
-      await git3(dir, ["commit", "--quiet", "-m", "Create the RepoStack data branch"]);
-    } finally {
-      await git3(top, ["worktree", "remove", "--force", dir]).catch(() => void 0);
-      await rm5(dir, { recursive: true, force: true });
-    }
-    process.stdout.write(
-      `Created the ${DATA_BRANCH} branch with ${Object.keys(generated.data).length} workflow files. Publish it: git push origin ${DATA_BRANCH}
-`
-    );
-  }
-};
-
-// src/cli/commands/validate.ts
-import { appendFile, writeFile as writeFile3 } from "fs/promises";
-import { basename, join as join10, resolve as resolve4 } from "path";
+import { mkdtemp as mkdtemp6, rm as rm6 } from "fs/promises";
+import { tmpdir as tmpdir6 } from "os";
+import { join as join9 } from "path";
 
 // src/cli/validate/validate.ts
-import { readFile as readFile3, readdir as readdir3 } from "fs/promises";
-import { join as join9 } from "path";
+import { mkdtemp as mkdtemp5, readFile as readFile3, readdir as readdir3, rm as rm5 } from "fs/promises";
+import { tmpdir as tmpdir5 } from "os";
+import { join as join8 } from "path";
 
 // src/cli/validate/git.ts
 import { execFile as execFile5 } from "child_process";
@@ -9152,9 +9258,23 @@ var makeTree = (cwd, entries) => gitText(cwd, ["mktree", "-z"], {
   input: entries.map((entry) => `${entry.mode} ${entry.type} ${entry.object}	${entry.path}\0`).join("")
 });
 var FIELD = "";
-var commitsInRange = async (cwd, before, after) => {
+var OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+var availableCommit = async (cwd, sha) => {
+  const local = await resolveCommit(cwd, sha).catch(() => null);
+  if (local !== null || !OBJECT_ID.test(sha)) return local;
+  await gitBytes(cwd, ["fetch", "--quiet", "origin", sha]).catch(() => void 0);
+  return resolveCommit(cwd, sha).catch(() => null);
+};
+var hasParent = async (cwd, commit) => (await gitText(cwd, ["rev-list", "--parents", "-n", "1", commit])).split(" ").length > 1;
+var changedPaths = async (cwd, from, to, path) => (await gitBytes(cwd, ["diff", "--no-renames", "--name-only", "-z", from, to, "--", path])).toString("utf8").split("\0").filter((line) => line.length > 0);
+var isAncestor = (cwd, ancestor, descendant) => gitBytes(cwd, ["merge-base", "--is-ancestor", ancestor, descendant]).then(
+  () => true,
+  () => false
+);
+var commitsInRange = async (cwd, before, after, limit) => {
   const range = before === null ? [after] : [`^${before}`, after];
-  const output = await gitBytes(cwd, ["log", "-z", "--reverse", `--format=%H${FIELD}%an${FIELD}%s`, "--end-of-options", ...range]);
+  const max = limit === void 0 ? [] : ["-n", String(limit)];
+  const output = await gitBytes(cwd, ["log", "-z", "--reverse", ...max, `--format=%H${FIELD}%an${FIELD}%s`, "--end-of-options", ...range]);
   return output.toString("utf8").split("\0").filter((record) => record.length > 0).map((record) => {
     const [sha = "", author = "", subject = ""] = record.split(FIELD);
     return { sha, author, subject };
@@ -9169,11 +9289,11 @@ var codeSpan = (text) => {
   return `${fence} ${flat} ${fence}`;
 };
 var outcome = (input) => {
-  const restoredTo = input.before === null ? "their state before the first push (no data)" : `their state at ${input.before}`;
   if (input.revertCommit !== null) {
+    const restoredTo = input.before === null ? "their state before the first push (no data)" : `their state at ${input.before}`;
     return `Reverted by ${input.revertCommit}. The data files are back to ${restoredTo}; other files changed in the push are kept.`;
   }
-  return `Nothing was reverted: the data was already invalid at ${input.before ?? "the previous head"}, before this push, so restoring it would not help. Fix the files below by hand.`;
+  return `Nothing was reverted: ${input.reason ?? "the push could not be reverted"}. Fix the files below by hand.`;
 };
 var renderReport = (input) => {
   const range = input.before === null ? `first push, up to ${input.after}` : `${input.before}..${input.after}`;
@@ -9199,9 +9319,11 @@ var renderReport = (input) => {
 
 // src/cli/validate/validate.ts
 var JOB_ACTOR = "github-actions[bot]";
+var REVERT_SUBJECT = "Revert invalid data pushed by ";
 var NOT_REGULAR = "not a regular file, a row must be a plain JSON file";
 var NO_PREVIOUS_HEAD = /^0+$/;
 var REGULAR_FILE_MODES = ["100644", "100755"];
+var REVERT_RETRIES = 3;
 var REVERT_IDENTITY = {
   GIT_AUTHOR_NAME: "github-actions[bot]",
   GIT_AUTHOR_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com",
@@ -9212,12 +9334,13 @@ var emptyTree = () => ({ files: {}, irregular: [] });
 var byPath = (left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
 var treeIssues = (config, tree) => [...validateFiles(config, tree.files), ...tree.irregular.map((path) => ({ path, message: NOT_REGULAR }))].sort(byPath);
 var isMissing = (error) => error instanceof Error && "code" in error && error.code === "ENOENT";
-var readEntries = (root, dir) => readdir3(join9(root, dir), { withFileTypes: true });
+var messageOf = (error) => error instanceof Error ? error.message : String(error);
+var readEntries = (root, dir) => readdir3(join8(root, dir), { withFileTypes: true });
 var walkDir = async (root, dir, entries, tree) => {
   for (const entry of entries) {
     const path = `${dir}/${entry.name}`;
     if (entry.isDirectory()) await walkDir(root, path, await readEntries(root, path), tree);
-    else if (entry.isFile()) tree.files[path] = await readFile3(join9(root, path), "utf8");
+    else if (entry.isFile()) tree.files[path] = await readFile3(join8(root, path), "utf8");
     else tree.irregular.push(path);
   }
 };
@@ -9243,18 +9366,48 @@ var readDataTree = async (cwd, commit) => {
   });
   return tree;
 };
-var actorIssues = (before, after, actor) => Object.keys(after.files).flatMap((path) => {
-  const now = createdByOf(after.files[path]);
-  if (parseRowPath(path) === null || now === null) return [];
-  const was = createdByOf(before.files[path]);
-  if (was === null && now.toLowerCase() !== actor.toLowerCase()) {
-    return [{ path, message: `createdBy: "${now}" is not the GitHub user who pushed this row ("${actor}")` }];
+var stringField = (text, name) => {
+  if (text === void 0) return null;
+  try {
+    const document = JSON.parse(text);
+    if (typeof document !== "object" || document === null) return null;
+    const value = document[name];
+    return typeof value === "string" ? value : null;
+  } catch {
+    return null;
   }
-  if (was !== null && was !== now) {
-    return [{ path, message: `createdBy: changed from "${was}" to "${now}", it is set once when the row is created` }];
-  }
-  return [];
+};
+var onceRole = (actor, roleOf) => {
+  let role;
+  return () => {
+    role ??= roleOf(actor);
+    return role;
+  };
+};
+var isAdmin = (role) => role().then(
+  (value) => value === "admin",
+  () => false
+);
+var setOnceIssues = (path, before, after) => ["createdBy", "createdAt"].flatMap((field) => {
+  const was = stringField(before.files[path], field);
+  const now = stringField(after.files[path], field);
+  if (was === null || was === now) return [];
+  return [{ path, message: `${field}: changed from ${JSON.stringify(was)} to ${JSON.stringify(now)}, it is set once when the row is created` }];
 });
+var creatorIssues = async (before, after, actor, role) => {
+  const issues = [];
+  for (const path of Object.keys(after.files)) {
+    const now = stringField(after.files[path], "createdBy");
+    if (parseRowPath(path) === null || now === null) continue;
+    if (stringField(before.files[path], "createdBy") !== null) {
+      issues.push(...setOnceIssues(path, before, after));
+      continue;
+    }
+    if (now.toLowerCase() === actor.toLowerCase() || actor === JOB_ACTOR || await isAdmin(role)) continue;
+    issues.push({ path, message: `createdBy: "${now}" is not the GitHub user who pushed this row ("${actor}")` });
+  }
+  return issues;
+};
 var actionOf = (was, now) => was === void 0 ? "create" : now === void 0 ? "delete" : "update";
 var ruledRows = (config, before, after) => [.../* @__PURE__ */ new Set([...Object.keys(before.files), ...Object.keys(after.files)])].flatMap((path) => {
   const location = parseRowPath(path);
@@ -9264,55 +9417,251 @@ var ruledRows = (config, before, after) => [.../* @__PURE__ */ new Set([...Objec
   const now = after.files[path];
   const action = actionOf(was, now);
   if (def === void 0 || was === now || ruleOf(def, action) === "write") return [];
-  const createdBy = action === "create" ? null : createdByOf(was);
+  const createdBy = action === "create" ? null : stringField(was, "createdBy");
   return [{ path, def, check: { ...location, action, createdBy } }];
 });
-var ruleIssues = async (config, before, after, actor, roleOf) => {
+var ruleIssues = async (config, before, after, actor, role) => {
   const ruled = actor === JOB_ACTOR ? [] : ruledRows(config, before, after);
   if (ruled.length === 0) return [];
-  const role = await roleOf(actor);
+  let actorRole;
+  try {
+    actorRole = await role();
+  } catch (error) {
+    return ruled.map(({ path, check }) => ({
+      path,
+      message: `could not check the row rules of ${check.collection}: looking up the role of "${actor}" on GitHub failed (${messageOf(error)})`
+    }));
+  }
   return ruled.flatMap(({ path, def, check }) => {
-    const message = refusal(def, check, { login: actor, role });
+    const message = refusal(def, check, { login: actor, role: actorRole });
     return message === null ? [] : [{ path, message }];
   });
 };
+var changedCollections = (before, after) => {
+  const paths = [
+    ...Object.keys(before.files),
+    ...Object.keys(after.files),
+    ...before.irregular,
+    ...after.irregular
+  ].filter((path) => before.files[path] !== after.files[path] || before.irregular.includes(path) !== after.irregular.includes(path));
+  const names = paths.map((path) => path.split("/")).filter((segments) => segments.length > 2).map((segments) => segments[1] ?? "");
+  return [...new Set(names)].sort();
+};
+var unchecked = (after, shownBefore, issues, reason) => ({
+  before: null,
+  shownBefore,
+  after,
+  issues: [...issues, { path: DATA_ROOT, message: reason }].sort(byPath),
+  collections: [],
+  blocked: reason,
+  rangeKnown: false
+});
+var inspect = async (input) => {
+  const { config, cwd, actor } = input;
+  const after = await availableCommit(cwd, input.after);
+  if (after === null) {
+    return unchecked(input.after, input.before ?? null, [], `the pushed commit ${input.after} is not in the history of the data branch and could not be fetched; the push was not checked`);
+  }
+  const afterTree = await readDataTree(cwd, after);
+  const zeroBefore = input.before === void 0 || NO_PREVIOUS_HEAD.test(input.before);
+  if (zeroBefore && await hasParent(cwd, after)) {
+    return unchecked(after, null, treeIssues(config, afterTree), "the data branch was pushed as a new branch with history, so createdBy and the row rules could not be checked; check the rows by hand");
+  }
+  const before = zeroBefore ? null : await availableCommit(cwd, input.before ?? "");
+  if (!zeroBefore && before === null) {
+    return unchecked(after, input.before ?? null, treeIssues(config, afterTree), `the commit before the push, ${input.before ?? ""}, is not in the history of the data branch and could not be fetched (was the branch force-pushed?); the push was not checked`);
+  }
+  const beforeTree = before === null ? emptyTree() : await readDataTree(cwd, before);
+  const role = onceRole(actor, input.roleOf);
+  const issues = [
+    ...treeIssues(config, afterTree),
+    ...await creatorIssues(beforeTree, afterTree, actor, role),
+    ...await ruleIssues(config, beforeTree, afterTree, actor, role)
+  ].sort(byPath);
+  const blocked = before === null ? "reverting this first push would empty data/" : treeIssues(config, beforeTree).length > 0 ? `the data was already invalid at ${before}, before this push, so restoring it would not help` : null;
+  return { before, shownBefore: before, after, issues, collections: changedCollections(beforeTree, afterTree), blocked, rangeKnown: true };
+};
+var checkPush = async (input) => {
+  const { issues, collections } = await inspect(input);
+  return { issues, collections };
+};
 var commitRestoredData = async (cwd, before, after, message) => {
   const kept = (await listTopLevel(cwd, after)).filter((entry) => entry.path !== DATA_ROOT);
-  const restored = before === null ? [] : await listTree(cwd, before, DATA_ROOT, false);
+  const restored = await listTree(cwd, before, DATA_ROOT, false);
   const tree = await makeTree(cwd, [...kept, ...restored]);
   return gitText(cwd, ["commit-tree", tree, "-p", after, "-m", message], { env: REVERT_IDENTITY });
 };
-var revertMessage = (actor, before, shas) => [
-  `Revert invalid data pushed by ${actor}`,
-  "",
-  `Restores ${DATA_ROOT}/ to ${before ?? "its state before the first push"}.`,
-  "",
-  "Reverted commits:",
-  ...shas
-].join("\n");
+var revertMessage = (actor, before, shas) => [`${REVERT_SUBJECT}${actor}`, "", `Restores ${DATA_ROOT}/ to ${before}.`, "", "Reverted commits:", ...shas].join("\n");
 var validateAndRevert = async (input) => {
-  const { config, cwd, actor } = input;
-  const before = input.before === void 0 || NO_PREVIOUS_HEAD.test(input.before) ? null : await resolveCommit(cwd, input.before);
-  const after = await resolveCommit(cwd, input.after);
-  const afterTree = await readDataTree(cwd, after);
-  const beforeTree = before === null ? emptyTree() : await readDataTree(cwd, before);
-  const issues = [
-    ...treeIssues(config, afterTree),
-    ...actorIssues(beforeTree, afterTree, actor),
-    ...await ruleIssues(config, beforeTree, afterTree, actor, input.roleOf)
-  ].sort(byPath);
-  if (issues.length === 0) return { ok: true };
-  const commits = await commitsInRange(cwd, before, after);
-  const revertCommit = treeIssues(config, beforeTree).length > 0 ? null : await commitRestoredData(cwd, before, after, revertMessage(actor, before, commits.map((commit) => commit.sha)));
-  return {
-    ok: false,
-    issues,
-    revertCommit,
-    report: renderReport({ actor, before, after, commits, issues, revertCommit })
-  };
+  const { cwd, actor } = input;
+  const inspection = await inspect(input);
+  const { before, after, issues, blocked } = inspection;
+  if (issues.length === 0) return { ok: true, collections: inspection.collections };
+  const commits = await commitsInRange(cwd, before, after, inspection.rangeKnown ? void 0 : 1);
+  const revertCommit = blocked === null && before !== null ? await commitRestoredData(cwd, before, after, revertMessage(actor, before, commits.map((commit) => commit.sha))) : null;
+  const report2 = { actor, before: inspection.shownBefore, after, commits, issues, revertCommit, reason: blocked };
+  return { ok: false, ...report2, report: renderReport(report2) };
+};
+var rebuildRevert = async (cwd, before, after, tip, message) => {
+  const touched = new Set(await changedPaths(cwd, after, tip, DATA_ROOT));
+  const restore = (await changedPaths(cwd, before, after, DATA_ROOT)).filter((path) => !touched.has(path));
+  if (restore.length === 0) {
+    return { revertCommit: null, reason: "a later push changed every file this push changed, so nothing is left to revert" };
+  }
+  const saved = new Map((await listTree(cwd, before, DATA_ROOT, true)).map((entry) => [entry.path, entry]));
+  const records = restore.map((path) => {
+    const entry = saved.get(path);
+    return entry === void 0 ? `0 ${"0".repeat(40)}	${path}\0` : `${entry.mode} ${entry.object}	${path}\0`;
+  });
+  const dir = await mkdtemp5(join8(tmpdir5(), "repostack-revert-"));
+  let tree;
+  try {
+    const env = { GIT_INDEX_FILE: join8(dir, "index") };
+    await gitText(cwd, ["read-tree", tip], { env });
+    await gitText(cwd, ["update-index", "-z", "--index-info"], { env, input: records.join("") });
+    tree = await gitText(cwd, ["write-tree"], { env });
+  } finally {
+    await rm5(dir, { recursive: true, force: true });
+  }
+  const emptied = (await listTree(cwd, tree, DATA_ROOT, false)).length === 0;
+  if (emptied && (await listTree(cwd, before, DATA_ROOT, false)).length > 0) {
+    return { revertCommit: null, reason: `reverting on top of the later pushes would empty data/, so ${tip} was left as it is` };
+  }
+  return { revertCommit: await gitText(cwd, ["commit-tree", tree, "-p", tip, "-m", message], { env: REVERT_IDENTITY }) };
+};
+var pushRevert = async (input) => {
+  const { cwd, branch, before, after } = input;
+  const message = await gitText(cwd, ["log", "-1", "--format=%B", input.revertCommit]);
+  let commit = input.revertCommit;
+  let base = after;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await gitText(cwd, ["push", "--quiet", "origin", `${commit}:refs/heads/${branch}`]);
+      return { revertCommit: commit };
+    } catch (error) {
+      if (attempt >= REVERT_RETRIES) throw error;
+      await gitText(cwd, ["fetch", "--quiet", "origin", `refs/heads/${branch}`]);
+      const tip = await gitText(cwd, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"]);
+      if (tip === base) throw error;
+      if (!await isAncestor(cwd, after, tip)) {
+        return { revertCommit: null, reason: `${branch} was rewritten after the push: ${tip} does not contain ${after}` };
+      }
+      const rebuilt = await rebuildRevert(cwd, before, after, tip, message);
+      if (rebuilt.revertCommit === null) return rebuilt;
+      commit = rebuilt.revertCommit;
+      base = tip;
+    }
+  }
+};
+
+// src/cli/validate/replay.ts
+var SHA_LINE = /^[0-9a-f]{40}$/;
+var revertedBy = async (cwd, push) => {
+  const after = await availableCommit(cwd, push.after);
+  const before = await availableCommit(cwd, push.before);
+  if (after === null) return [];
+  const range = before === null ? [`${after}^!`] : [`^${before}`, after];
+  const bodies = (await gitText(cwd, ["log", "-z", "--format=%B", "--end-of-options", ...range])).split("\0");
+  return bodies.filter((body) => body.startsWith(REVERT_SUBJECT)).flatMap((body) => body.split("\n").filter((line) => SHA_LINE.test(line)));
+};
+var replayPushes = async ({ config, cwd, pushes, roleOf }) => {
+  const reverted = /* @__PURE__ */ new Set();
+  for (const push of pushes.filter((candidate) => candidate.actor === JOB_ACTOR)) {
+    for (const sha of await revertedBy(cwd, push)) reverted.add(sha);
+  }
+  const issues = [];
+  for (const push of pushes) {
+    if (reverted.has(push.after)) continue;
+    const found = await checkPush({ config, cwd, before: push.before, after: push.after, actor: push.actor, roleOf });
+    const named = `push of ${push.after} by ${push.actor} at ${push.timestamp}`;
+    issues.push(...found.issues.map((issue) => ({ path: issue.path, message: `${issue.message} (${named})` })));
+  }
+  return issues;
+};
+
+// src/cli/validate/activity.ts
+var nextPage = (link) => /<([^>]+)>;\s*rel="next"/.exec(link ?? "")?.[1] ?? null;
+var recentPushes = async (input) => {
+  const { apiUrl, owner, repo, token, branch } = input;
+  const query = new URLSearchParams({ ref: `refs/heads/${branch}`, per_page: "100" });
+  const pushes = [];
+  let url = `${apiUrl}/repos/${owner}/${repo}/activity?${query}`;
+  while (url !== null) {
+    const response = await fetch(url, {
+      headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" }
+    });
+    if (!response.ok) {
+      throw new ForgeError(
+        `GitHub did not list the pushes to ${branch} (HTTP ${response.status}: ${(await response.text()).slice(0, 200)}); the token needs contents: read on ${owner}/${repo}`
+      );
+    }
+    const page = await response.json();
+    const recent = page.filter((activity) => Date.parse(activity.timestamp) >= input.since.getTime());
+    for (const activity of recent) {
+      if (activity.activity_type === "branch_deletion") continue;
+      pushes.push({
+        before: activity.before,
+        after: activity.after,
+        actor: activity.actor?.login ?? "unknown",
+        timestamp: activity.timestamp
+      });
+    }
+    url = recent.length < page.length ? null : nextPage(response.headers.get("link"));
+  }
+  return pushes.reverse();
+};
+
+// src/cli/commands/init-data.ts
+var NO_BRANCH = "0".repeat(40);
+var createRootCommit = async (top, files) => {
+  const dir = await mkdtemp6(join9(tmpdir6(), "repostack-data-"));
+  try {
+    const env = { GIT_INDEX_FILE: join9(dir, "index") };
+    for (const [path, content] of Object.entries(files)) {
+      const blob = await gitText(top, ["hash-object", "-w", "--stdin"], { input: content });
+      await gitText(top, ["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`], { env });
+    }
+    const tree = await gitText(top, ["write-tree"], { env });
+    const commit = await gitText(top, ["commit-tree", tree, "-m", "Create the RepoStack data branch"]);
+    await gitText(top, ["update-ref", `refs/heads/${DATA_BRANCH}`, commit, NO_BRANCH]);
+  } finally {
+    await rm6(dir, { recursive: true, force: true });
+  }
+};
+var initData = {
+  name: "init-data",
+  positionals: [],
+  summary: "Create the local data branch with its workflows",
+  details: [
+    `Creates the local "${DATA_BRANCH}" branch as a new root commit holding the validation workflow, which also`,
+    "runs the change functions. Your checkout, index and working tree are never touched.",
+    "Does nothing when the branch already exists (then use: node repostack.mjs functions sync).",
+    "Refuses when the app folder is not the root of its git repository: the generated workflows run from the root.",
+    `Then publish it: git push origin ${DATA_BRANCH}`
+  ],
+  options: {},
+  run: async ({ cwd }) => {
+    const { root, config } = await loadProject(cwd);
+    const top = await workflowRoot(root);
+    if (await dataBranchExists(top)) {
+      process.stdout.write(
+        `The ${DATA_BRANCH} branch already exists; nothing to do. To update its workflows run: node repostack.mjs functions sync
+`
+      );
+      return;
+    }
+    const generated = generatedWorkflows(await projectFunctions(root), config);
+    await createRootCommit(top, generated.data);
+    process.stdout.write(
+      `Created the ${DATA_BRANCH} branch with ${Object.keys(generated.data).length} workflow files. Publish it: git push origin ${DATA_BRANCH}
+`
+    );
+  }
 };
 
 // src/cli/commands/validate.ts
+import { appendFile, writeFile as writeFile3 } from "fs/promises";
+import { join as join10, resolve as resolve4 } from "path";
 var REPORT_FILE2 = "repostack-report.md";
 var plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 var localIssues = async (root, config, branch) => {
@@ -9343,45 +9692,76 @@ var checkOnly = async (root, config, branch) => {
     `fix or delete the rows listed above on the ${branch} branch, then run: ${again}`
   );
 };
-var GUARD_FIX = "fix or delete the rows listed above on the data branch; put the workflows back with: node repostack.mjs functions sync && git push origin data";
-var isManaged = (path) => basename(path).startsWith("repostack-") && path.endsWith(".yml");
+var GUARD_FIX = "git fetch origin data:data && node repostack.mjs functions sync && git push origin data (puts the generated workflows back); then fix or delete the rows listed above and remove every other file listed under .github/workflows from the data branch";
+var GUARD_WINDOW_HOURS = 8;
 var workflowIssues = (present, expected) => [
   ...Object.entries(expected).flatMap(([path, content]) => {
     const found = present[path];
     if (found === void 0) return [{ path, message: "missing" }];
     return found === content ? [] : [{ path, message: "differs from what node repostack.mjs functions sync generates" }];
   }),
-  ...Object.keys(present).filter((path) => isManaged(path) && !Object.hasOwn(expected, path)).map((path) => ({ path, message: "not generated by node repostack.mjs functions sync" }))
+  ...Object.keys(present).filter((path) => !Object.hasOwn(expected, path)).map((path) => ({ path, message: "not generated by node repostack.mjs functions sync" }))
 ];
+var githubJob = (context, fix) => {
+  const env = requireEnv(["GITHUB_TOKEN", "GITHUB_REPOSITORY"], context, fix);
+  const [owner = "", repo = ""] = (env.GITHUB_REPOSITORY ?? "").split("/");
+  const apiUrl = process.env.GITHUB_API_URL;
+  return { owner, repo, token: env.GITHUB_TOKEN ?? "", ...apiUrl ? { apiUrl } : {} };
+};
+var rolesFrom = (job) => {
+  const lookup = createRoleLookup(job);
+  const known = /* @__PURE__ */ new Map();
+  return (login) => {
+    const role = known.get(login) ?? lookup(login);
+    known.set(login, role);
+    return role;
+  };
+};
 var guardData = async (root, config) => {
   const env = requireEnv(
     ["REPOSTACK_DATA_DIR"],
     "validate --guard runs on a schedule in GitHub Actions and",
     "node repostack.mjs validate (without --guard) to check the local data branch"
   );
+  const job = githubJob(
+    "validate --guard lists the recent pushes to the data branch on GitHub and",
+    'regenerate the scheduled check: node repostack.mjs functions sync && git add .github/workflows && git commit -m "Sync RepoStack workflows" && git push'
+  );
   const dataDir = resolve4(root, env.REPOSTACK_DATA_DIR ?? "");
   const expected = generatedWorkflows(await projectFunctions(root), config).data;
+  const pushes = await recentPushes({
+    apiUrl: job.apiUrl ?? "https://api.github.com",
+    owner: job.owner,
+    repo: job.repo,
+    token: job.token,
+    branch: DATA_BRANCH,
+    since: new Date(Date.now() - GUARD_WINDOW_HOURS * 36e5)
+  });
   const issues = [
     ...await validateDataDir({ config, root: dataDir }),
-    ...workflowIssues(await readWorkflows(dataDir), expected)
+    ...workflowIssues(await readWorkflows(dataDir), expected),
+    ...await replayPushes({ config, cwd: dataDir, pushes, roleOf: rolesFrom(job) })
   ];
   if (issues.length === 0) {
-    process.stdout.write("No problems: every row on the data branch is valid and its RepoStack workflows are the generated ones.\n");
+    process.stdout.write(
+      `No problems: every row on the data branch is valid, its workflows are the generated ones, and the ${pushes.length} pushes of the last ${GUARD_WINDOW_HOURS} hours pass validate.
+`
+    );
     return;
   }
   for (const issue of issues) process.stderr.write(`${issue.path}: ${issue.message}
 `);
   throw new CommandError(`${plural(issues.length, "problem")} in the ${DATA_BRANCH} branch`, GUARD_FIX);
 };
-var pusherRole = (login) => {
-  const env = requireEnv(
-    ["GITHUB_TOKEN", "GITHUB_REPOSITORY"],
-    "the push touches a collection with row rules, so validate --revert asks GitHub for the role of the pusher and",
+var pusherRole = (login) => createRoleLookup(
+  githubJob(
+    "the push needs the role of the pusher, so validate --revert asks GitHub and",
     "regenerate the validate workflow: node repostack.mjs functions sync && git push origin data"
-  );
-  const [owner = "", repo = ""] = (env.GITHUB_REPOSITORY ?? "").split("/");
-  const apiUrl = process.env.GITHUB_API_URL;
-  return createRoleLookup({ owner, repo, token: env.GITHUB_TOKEN ?? "", ...apiUrl ? { apiUrl } : {} })(login);
+  )
+)(login);
+var writeOutput = async (name, value) => {
+  if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `${name}=${value}
+`);
 };
 var checkAndRevert = async (root, config) => {
   const branch = dataBranchFromEnv();
@@ -9390,37 +9770,42 @@ var checkAndRevert = async (root, config) => {
     "validate --revert runs in GitHub Actions and",
     "node repostack.mjs validate (without --revert) to check the local data branch"
   );
+  const dataBranch = branch ?? "";
   const dataDir = resolve4(root, env.REPOSTACK_DATA_DIR ?? "");
   const before = process.env.REPOSTACK_BEFORE;
   const after = env.REPOSTACK_AFTER ?? "";
   const result = await validateAndRevert({ config, cwd: dataDir, before, after, actor: env.GITHUB_ACTOR ?? "", roleOf: pusherRole });
   if (result.ok) {
-    process.stdout.write(`No problems: the push ${after.slice(0, 7)} to ${branch} is valid.
+    await writeOutput("collections", JSON.stringify(result.collections));
+    process.stdout.write(`No problems: the push ${after.slice(0, 7)} to ${dataBranch} is valid.
 `);
     return;
   }
-  process.stdout.write(`${result.report}
-`);
-  await writeFile3(join10(root, REPORT_FILE2), result.report);
-  if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, `${result.report}
-`);
   const problems = plural(result.issues.length, "problem");
-  const { revertCommit } = result;
-  if (revertCommit === null) {
+  const pushed = result.revertCommit === null || result.before === null ? { revertCommit: null, reason: result.reason ?? "" } : await pushRevert({ cwd: dataDir, branch: dataBranch, before: result.before, after: result.after, revertCommit: result.revertCommit }).catch(
+    (error) => ({ revertCommit: null, reason: `pushing the revert failed: ${error.message}`, failed: true })
+  );
+  const report2 = renderReport({ ...result, revertCommit: pushed.revertCommit, reason: "reason" in pushed ? pushed.reason : null });
+  process.stdout.write(`${report2}
+`);
+  await writeFile3(join10(root, REPORT_FILE2), report2);
+  if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, `${report2}
+`);
+  if (pushed.failed) {
     throw new CommandError(
-      `${problems} in the push to ${branch}; it was not reverted because the data before it was already invalid`,
-      `fix the rows listed in the report on the ${branch} branch, then: git push origin ${branch}`
+      `${problems} in the push to ${dataBranch}, and could not push the revert: ${"reason" in pushed ? pushed.reason : ""}`,
+      `git fetch origin ${dataBranch} && git switch ${dataBranch} && git merge --ff-only origin/${dataBranch} && git revert --no-edit ${before ?? ""}..${after} && git push origin ${dataBranch}`
     );
   }
-  await git3(dataDir, ["push", "origin", `${revertCommit}:refs/heads/${branch}`]).catch((error) => {
+  if (pushed.revertCommit === null) {
     throw new CommandError(
-      `${problems} in the push to ${branch}, and could not push the revert ${revertCommit.slice(0, 7)}: ${error.message}`,
-      `git fetch origin ${branch} && git switch ${branch} && git merge --ff-only origin/${branch} && git revert --no-edit ${before ?? ""}..${after} && git push origin ${branch}`
+      `${problems} in the push to ${dataBranch}; it was not reverted: ${"reason" in pushed ? pushed.reason : ""}`,
+      `fix the rows listed in the report on the ${dataBranch} branch, then: git push origin ${dataBranch}`
     );
-  });
+  }
   throw new CommandError(
-    `${problems} in the push to ${branch}; reverted it with ${revertCommit.slice(0, 7)}`,
-    `fix the rows listed in the report, then push them again: git push origin ${branch}`
+    `${problems} in the push to ${dataBranch}; reverted it with ${pushed.revertCommit.slice(0, 7)}`,
+    `fix the rows listed in the report, then push them again: git push origin ${dataBranch}`
   );
 };
 var validate = {
@@ -9433,17 +9818,25 @@ var validate = {
     `--branch ${DEV_BRANCH} checks the try-out rows of repostack dev instead.`,
     "",
     "With --revert (run by the generated GitHub Actions workflow on every push to the data branch):",
-    "checks the push between REPOSTACK_BEFORE and REPOSTACK_AFTER in the data checkout at REPOSTACK_DATA_DIR.",
-    "Rows added by someone other than GITHUB_ACTOR are invalid. When the push touches a collection with row rules,",
-    "it asks GitHub for the role of GITHUB_ACTOR (with GITHUB_TOKEN and GITHUB_REPOSITORY) and rows the rules do not",
-    "allow are invalid too; github-actions[bot] (function jobs) is always allowed. When the push is invalid it pushes one revert",
-    "commit with: git push origin <revert>:refs/heads/<data branch> (data branch: REPOSTACK_DATA_BRANCH or",
-    "GITHUB_REF_NAME), prints the markdown report, writes it to repostack-report.md and appends it to the file",
-    "in GITHUB_STEP_SUMMARY, and exits 1. A rejected revert push also exits 1.",
+    "checks the push between REPOSTACK_BEFORE and REPOSTACK_AFTER in the data checkout at REPOSTACK_DATA_DIR",
+    "(fetching REPOSTACK_BEFORE from origin when the checkout lacks it). Rows added under another createdBy than",
+    "GITHUB_ACTOR are invalid unless the pusher is an admin or github-actions[bot]; createdBy and createdAt of a row",
+    "never change. When the push touches a collection with row rules, it asks GitHub for the role of GITHUB_ACTOR",
+    "(with GITHUB_TOKEN and GITHUB_REPOSITORY) and rows the rules do not allow are invalid too; when GitHub cannot",
+    "answer, those rows are invalid. github-actions[bot] (function jobs) is always allowed. A valid push writes",
+    "collections=<JSON list of the collections it changed> to GITHUB_OUTPUT for the change functions.",
+    "An invalid push gets one revert commit pushed with: git push origin <revert>:refs/heads/<data branch>",
+    "(data branch: REPOSTACK_DATA_BRANCH or GITHUB_REF_NAME); when a later push landed first, the revert is rebuilt on it",
+    "and restores only the files no later push changed. It prints the markdown report, writes it to",
+    "repostack-report.md and appends it to the file in GITHUB_STEP_SUMMARY, and exits 1. Nothing is reverted when",
+    "the data before the push was already invalid, when the commit before it cannot be found, when data was pushed",
+    "as a new branch with history, or when the revert would empty data/; the report says why.",
     "",
     "With --guard (run by the generated scheduled workflow on the default branch every six hours): checks every row",
-    "in the data checkout at REPOSTACK_DATA_DIR, and that its repostack-*.yml workflows are exactly the ones",
-    "functions sync generates, so a validate workflow edited or deleted on the data branch is caught. Exits 1 on any problem."
+    "in the data checkout at REPOSTACK_DATA_DIR, that its .github/workflows files are exactly the ones functions sync",
+    `generates, and replays every push to the data branch of the last ${GUARD_WINDOW_HOURS} hours (listed by GitHub's repository`,
+    "activity API with GITHUB_TOKEN and GITHUB_REPOSITORY) with the checks of --revert, so a push that skipped the",
+    "validate workflow ([skip ci], an edited workflow) is caught. It reverts nothing. Exits 1 on any problem."
   ],
   options: {
     revert: { type: "boolean", description: "Revert an invalid push (GitHub Actions only)" },

@@ -13,32 +13,62 @@ relative path.
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
     <title>Points</title>
     <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <form id="sign-in" hidden>
-      <input name="username" autocomplete="username" aria-hidden="true" tabindex="-1" style="position: absolute; width: 1px; height: 1px; opacity: 0" />
-      <input name="token" type="password" autocomplete="current-password" aria-label="GitHub token" required />
-      <label><input name="remember" type="checkbox" /> Keep me signed in on this device</label>
-      <button>Sign in</button>
-    </form>
-    <main id="app" hidden>
-      <form id="add-point">
-        <input name="to" aria-label="Teammate (GitHub username)" required />
-        <input name="amount" type="number" min="1" aria-label="Points" required />
-        <input name="reason" aria-label="Reason" required />
-        <button>Add</button>
+    <header class="app-header">
+      <span class="app-name">Points</span>
+      <nav id="account" aria-label="Account" hidden>
+        <span>Signed in as <strong id="user"></strong></span>
+        <button id="refresh" type="button" class="secondary small">Refresh</button>
+        <button id="sign-out" type="button" class="secondary small">Sign out</button>
+      </nav>
+    </header>
+    <main>
+      <form id="sign-in" class="sign-in" hidden>
+        <h1>Sign in</h1>
+        <p>
+          Paste a GitHub token that can read and write this repo.
+          <a id="create-token" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">Create a token</a>
+        </p>
+        <p class="help">
+          Added as a collaborator to someone's personal repo?
+          <a id="create-classic-token" href="https://github.com/settings/tokens/new?scopes=repo" target="_blank" rel="noreferrer">Create a classic token</a>
+          instead.
+        </p>
+        <input name="username" autocomplete="username" aria-hidden="true" tabindex="-1" class="visually-hidden" />
+        <label for="token">GitHub token</label>
+        <input id="token" name="token" type="password" autocomplete="current-password" required />
+        <label class="check" hidden><input name="remember" type="checkbox" /> Keep me signed in on this device</label>
+        <button>Sign in</button>
       </form>
-      <ul id="points"></ul>
+      <section id="app" hidden>
+        <h1>Points</h1>
+        <form id="add-point" class="card" hidden>
+          <label for="point-to">Teammate</label>
+          <input id="point-to" name="to" required aria-describedby="point-to-help" />
+          <p id="point-to-help" class="help">Their GitHub username.</p>
+          <label for="point-amount">Points</label>
+          <input id="point-amount" name="amount" type="number" min="1" value="1" required />
+          <label for="point-reason">Reason</label>
+          <input id="point-reason" name="reason" required maxlength="200" />
+          <button>Give points</button>
+        </form>
+        <p id="loading" class="skeleton" hidden>Loading points…</p>
+        <p id="empty" class="empty" hidden>No points yet.</p>
+        <ul id="points" class="list"></ul>
+      </section>
+      <p id="status" class="status" role="status"></p>
     </main>
-    <p id="status" role="status"></p>
     <script type="module">
       import { createClient } from './repostack.js'
       import config from './repostack.config.js'
       import { start } from './app.js'
 
-      start(document, await createClient({ config }))
+      start(document, createClient({ config }))
     </script>
   </body>
 </html>
@@ -49,12 +79,18 @@ relative path.
   `app/repostack.js`; `.agents/runbooks/upgrade.md` replaces it.
 - Other packages from npm do not work in the page, because nothing
   bundles them. Use what the browser has.
+- `style.css` is the template's stylesheet. [design.md](design.md) lists
+  its classes and the page patterns built from them; read it before you
+  build or change a screen.
+- `start` gets the promise from `createClient`, not the client, so a
+  client that cannot start (no `repostack-site.json`) shows why in
+  `#status` instead of a blank page.
 - The sign-in form has three fields. `token` is the GitHub token, marked
   `current-password` so the browser's password manager can save and fill
   it. `username` is hidden; `app.js` sets it to `<owner>/<repo>` so the
   saved token is filed under the app's repo. `remember` is "Keep me
-  signed in", unticked by default. Read [auth.md](auth.md) ("Where the
-  token lives") before you tick it for people.
+  signed in", unticked, and its label ships `hidden`. Read
+  [auth.md](auth.md) ("Where the token lives") before you show it.
 
 ## The client
 
@@ -91,10 +127,12 @@ export const demo = await createClient({ config, connect: () => store.open({ log
 ## `app/app.js`
 
 The pattern: sign in, take one `db` from the client, subscribe to it,
-and redraw from `list()` after every write.
+and redraw from `list()` after every write, on Refresh and when the tab
+comes back. Disable a form's buttons while its call runs, so a double
+click writes once. Sign out empties everything the last person saw.
 
 ```js file=app/app.js
-import { ConflictError, PermissionError, ValidationError } from './repostack.js'
+import { ConflictError, PermissionError, ValidationError, tokenSetupUrl } from './repostack.js'
 
 const describe = (error) => {
   if (error instanceof ValidationError) return error.issues.map((issue) => issue.message).join(', ')
@@ -103,18 +141,46 @@ const describe = (error) => {
   return error.message
 }
 
-export function start(page, client) {
+const busy = async (form, work) => {
+  const buttons = [...form.querySelectorAll('button')]
+  for (const button of buttons) button.disabled = true
+  form.setAttribute('aria-busy', 'true')
+  try {
+    await work()
+  } finally {
+    for (const button of buttons) button.disabled = false
+    form.removeAttribute('aria-busy')
+  }
+}
+
+export async function start(page, connecting) {
   const signIn = page.querySelector('#sign-in')
+  const account = page.querySelector('#account')
   const app = page.querySelector('#app')
   const form = page.querySelector('#add-point')
+  const loading = page.querySelector('#loading')
+  const empty = page.querySelector('#empty')
   const list = page.querySelector('#points')
   const status = page.querySelector('#status')
   let db = null
 
-  if (client.github !== null) signIn.elements.username.value = `${client.github.owner}/${client.github.repo}`
-
   const show = (message) => {
     status.textContent = message
+  }
+
+  let client
+  try {
+    client = await connecting
+  } catch (error) {
+    show(describe(error))
+    return
+  }
+
+  if (client.github !== null) {
+    page.querySelector('#create-token').href = tokenSetupUrl(client.github)
+    page.querySelector('#create-classic-token').href =
+      `https://github.com/settings/tokens/new?scopes=repo&description=${encodeURIComponent(client.github.repo)}`
+    signIn.elements.username.defaultValue = `${client.github.owner}/${client.github.repo}`
   }
 
   const offerToPasswordManager = async (token) => {
@@ -125,8 +191,10 @@ export function start(page, client) {
   }
 
   const render = async () => {
+    const current = db
     try {
-      const rows = await db.points.list()
+      const rows = await current.points.list()
+      if (db !== current) return
       list.replaceChildren(
         ...rows.map((row) => {
           const item = page.createElement('li')
@@ -134,65 +202,102 @@ export function start(page, client) {
           return item
         }),
       )
-    } catch (error) {
-      show(describe(error))
-    }
-  }
-
-  client.auth.subscribe((session) => {
-    signIn.hidden = session !== null
-    app.hidden = session === null
-    db = session ? client.db() : null
-    if (db) {
-      db.subscribe(render)
-      render()
-    }
-  })
-
-  signIn.addEventListener('submit', async (event) => {
-    event.preventDefault()
-    show('Signing in…')
-    try {
-      const token = signIn.elements.token.value.trim()
-      await client.auth.signIn(token, { remember: signIn.elements.remember.checked })
-      show('')
-      offerToPasswordManager(token)
-    } catch (error) {
-      show(describe(error))
-    }
-  })
-
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault()
-    const button = form.querySelector('button')
-    button.disabled = true
-    show('Saving…')
-    try {
-      await db.points.create({
-        to: form.elements.to.value.trim(),
-        amount: Number(form.elements.amount.value),
-        reason: form.elements.reason.value,
-      })
-      form.reset()
+      empty.hidden = rows.length > 0
       show('')
     } catch (error) {
       show(describe(error))
     } finally {
-      button.disabled = false
+      if (db === current) loading.hidden = true
     }
+  }
+
+  const signedIn = async (session) => {
+    signIn.hidden = true
+    app.hidden = false
+    account.hidden = false
+    page.querySelector('#user').textContent = session.identity.login
+    loading.hidden = false
+    empty.hidden = true
+    const current = client.db()
+    db = current
+    db.subscribe(render)
+    render()
+    const allowed = await current.points.can('create').catch(() => false)
+    if (db !== current) return
+    form.hidden = !allowed
+    if (allowed) form.elements.to.focus()
+  }
+
+  const signedOut = () => {
+    db = null
+    app.hidden = true
+    account.hidden = true
+    form.hidden = true
+    page.querySelector('#user').textContent = ''
+    list.replaceChildren()
+    form.reset()
+    signIn.reset()
+    show('')
+    signIn.hidden = false
+  }
+
+  client.auth.subscribe((session) => (session ? signedIn(session) : signedOut()))
+
+  signIn.addEventListener('submit', (event) => {
+    event.preventDefault()
+    busy(signIn, async () => {
+      show('Signing in…')
+      try {
+        const token = signIn.elements.token.value.trim()
+        await client.auth.signIn(token, { remember: signIn.elements.remember.checked })
+        offerToPasswordManager(token)
+      } catch (error) {
+        show(describe(error))
+      }
+    })
+  })
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault()
+    busy(form, async () => {
+      show('Saving…')
+      try {
+        await db.points.create({
+          to: form.elements.to.value.trim(),
+          amount: Number(form.elements.amount.value),
+          reason: form.elements.reason.value.trim(),
+        })
+        form.reset()
+        show('')
+        form.elements.to.focus()
+      } catch (error) {
+        show(describe(error))
+      }
+    })
+  })
+
+  page.querySelector('#refresh').addEventListener('click', () => render())
+  page.querySelector('#sign-out').addEventListener('click', () => client.auth.signOut())
+  page.addEventListener('visibilitychange', () => {
+    if (page.visibilityState === 'visible' && db !== null) render()
   })
 
   client.auth.restore().then(
-    (identity) => {
-      if (identity === null) signIn.hidden = false
-    },
+    (identity) => identity ?? signedOut(),
     (error) => {
+      signedOut()
       show(describe(error))
-      signIn.hidden = false
     },
   )
 }
 ```
+
+The scaffold's `app/app.js` does the same for notes, and also shows a
+`ValidationError` under the field it is about (`markErrors`, tied to the
+field with `aria-describedby`) and a read-only notice when
+`can('create')` is false. When the client signs itself out, for example
+because GitHub stopped accepting the token, it calls the `subscribe`
+listener with `null`, so `signedOut` runs the same as after Sign out.
 
 ```js file=app/repostack.config.js
 import { z, collection, defineConfig } from './repostack.js'
@@ -228,10 +333,31 @@ export default defineConfig({
   a timer of a minute or more. Every `list()` is a GitHub API call.
 - Draw row values with `textContent`, never `innerHTML`. Rows are written
   by other people.
+- A URL from a row goes into `href` or `src` only if it is `https:`.
+  Anyone with write access can store `javascript:alert(1)` in a row, and
+  a link with it runs in every reader's session:
+
+  ```js
+  export const safeUrl = (value) => {
+    try {
+      const url = new URL(value)
+      return url.protocol === 'https:' ? url.href : null
+    } catch {
+      return null
+    }
+  }
+  ```
+
+  Set `link.href` only when `safeUrl(row.link)` is not `null`, and show
+  the text without a link otherwise. A schema check
+  (`z.string().url().startsWith('https://')`) helps but does not replace
+  this: a row can be pushed without passing through the page.
 - Form values are strings. Convert them (`Number(...)`, `=== 'on'`)
   before writing, or the schema rejects them.
-- Show that a write is in progress. A write makes several GitHub API
-  calls in a row, so it is not instant.
+- Show that a write is in progress and disable its buttons until it ends
+  (`busy` above). A write makes several GitHub API calls in a row, so it
+  is not instant, and a second click would write twice.
+- How it looks, its states and its accessibility: [design.md](design.md).
 - When a collection has rules ([data.md](data.md), "Who can change a
   row"), hide the buttons a person cannot use with
   `await db.<collection>.can(action, row)`. A write that breaks a rule
@@ -280,8 +406,9 @@ app's folder:
    ```
 
    `check.mjs`, run with `node check.mjs <url>`, loads the real page,
-   fills the scaffold's note form and prints what
-   the page shows. Change the selectors to your screens:
+   fills the scaffold's note form and prints the rows, which state
+   elements are shown (hidden ones are left out) and the status. Change
+   the selectors to your screens:
 
    ```js
    import { Browser } from 'happy-dom'
@@ -299,7 +426,9 @@ app's folder:
    await page.waitUntilComplete()
    const document = page.mainFrame.document
    const settle = () => new Promise((resolve) => setTimeout(resolve, 1000))
-   const show = (label) => console.log(`${label}:`, document.querySelector('main').textContent.replace(/\s+/g, ' ').trim(), '| status:', document.querySelector('#status').textContent)
+   const shownStates = () => ['#add-note', '#read-only', '#loading', '#empty'].filter((selector) => document.querySelector(selector).closest('[hidden]') === null)
+   const rows = () => [...document.querySelectorAll('#note-list li')].map((item) => item.textContent)
+   const show = (label) => console.log(`${label}:`, rows(), '| shown:', shownStates().join(' '), '| status:', document.querySelector('#status').textContent)
 
    await settle()
    show('loaded')
@@ -312,8 +441,9 @@ app's folder:
    await browser.close()
    ```
 
-   happy-dom is not a browser: it has no layout or CSS. Ask the person
-   to look at the page too.
+   happy-dom is not a browser: it has no layout or CSS. Go through
+   "Before you show the person" in [design.md](design.md), and ask the
+   person to look at the page too.
 5. The data: every write in dev is a commit on `dev-data`.
    `git log --oneline -5 dev-data` and
    `git show dev-data:data/<collection>/<id>.json` show what was stored.

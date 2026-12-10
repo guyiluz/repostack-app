@@ -48,12 +48,13 @@ To get a newer RepoStack, follow [runbooks/upgrade.md](runbooks/upgrade.md).
 | Page | Read it for |
 |---|---|
 | [html.md](html.md) | The page: imports, client, sign-in, rendering, forms, errors, checking your work |
+| `design.md` | How the screens look: read it before you write `app/index.html` and the CSS |
 | [data.md](data.md) | Collections, schemas, users as GitHub logins, reading and writing rows, batches, conflicts, validation messages, rows written by hand |
-| [auth.md](auth.md) | Token sign-in, who can read and write, what auth cannot do |
+| [auth.md](auth.md) | Token sign-in, who can read and write, "Keep me signed in", what auth cannot do |
 | [functions.md](functions.md) | Change and cron jobs, when they run, their limits |
 | [deploy.md](deploy.md) | Dev server, deploy, rollback, validate, the `data` branch |
 | [limits.md](limits.md) | What RepoStack cannot do and what to use instead |
-| [recipes.md](recipes.md) | Leaderboard, form with instant add, approval flag, weekly summary |
+| [recipes.md](recipes.md) | Leaderboard, form with instant add, approval by a role, weekly summary, relations between collections, comments on a row, CSV export, small images and files |
 | [troubleshooting.md](troubleshooting.md) | Every error, its cause and the fix |
 
 ## Rules that save time

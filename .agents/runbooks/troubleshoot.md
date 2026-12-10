@@ -35,7 +35,7 @@ this runbook"); a fix that changes GitHub or needs the person says so.
 | `repostack dev` says the port is already in use | The message names the port | `node repostack.mjs dev --port 5174`, or stop the other server |
 | `repostack dev` says `cannot tell who you are`, or warns that `gh api user` failed | `gh auth status --hostname github.com` | [new-app.md](new-app.md) step 5 (needs the person), then start `repostack dev` again |
 | A command says the data branch is missing | `git branch --list data` | `node repostack.mjs init-data`, or `git fetch origin data:data` if GitHub already has it |
-| The page is blank or shows an error in dev | Open the browser console; `node --check app/app.js` | Fix the reported file and line. Every import in `app/` is a relative path with `.js`, or `repostack` |
+| The page is blank or shows an error in dev | Open the browser console; `node --check app/app.js` | Fix the reported file and line. Every import in `app/` is a relative path ending in `.js`; RepoStack is `./repostack.js`. A bare `repostack` fails: there is no import map |
 | `repostack validate` lists rows | The output names each file and field | [data.md](data.md) step 3 for the rows, or [change-app.md](change-app.md) step 3 for the schema |
 
 ## Creating the repo and publishing
@@ -78,6 +78,8 @@ this runbook"); a fix that changes GitHub or needs the person says so.
 | Every save fails for one person, reading works | `gh api repos/{owner}/{repo}/collaborators/<login>/permission --jq .permission` prints `read` | Give write if the person wants that ([share.md](share.md) step 2) |
 | "Someone else changed this" (`ConflictError`) | The app shows the other version | Expected when two people edit one row. Reload and redo the edit |
 | Rows disappeared right after a push | `gh issue list --state open --search "RepoStack invalid data"` | The validate workflow undid the push. [data.md](data.md) step 6 |
-| A job did not run | `gh run list --limit 10` | Push `main` and `data` after `functions sync` ([jobs.md](jobs.md) step 4). Cron runs can be late or skipped; `gh workflow run repostack-fn-<name>.yml` starts it now |
+| An issue "RepoStack: the scheduled check of the data branch failed" | `gh issue list --state open --search "RepoStack scheduled check"` | [data.md](data.md) step 7 |
+| A save fails with `PermissionError` for someone who should be allowed | `gh api repos/{owner}/{repo}/collaborators/<login>/permission --jq .role_name`, and the collection's rule in `app/repostack.config.js` | Give the role the rule needs ([share.md](share.md) step 3; Maintain needs an organization repo), or change the rule ([change-app.md](change-app.md)). Then they reload the page |
+| A job did not run | `gh run list --limit 10` | Push `main` and `data` after `functions sync` ([jobs.md](jobs.md) step 4). Cron runs can be late or skipped; `gh workflow run repostack-fn-<name>.yml` starts it now. A change job is the `fn-<name>` job of `repostack validate`: it is skipped when validation failed or the push did not touch its collection (`gh run list --workflow repostack-validate.yml`) |
 | A job run failed | `gh run view <run-id> --log-failed` | Fix the job ([jobs.md](jobs.md)). `Cannot find package` means the job imports an npm package: jobs import only `../app/repostack.js`, their own files and `node:` modules |
 | No workflow runs at all | `gh api repos/{owner}/{repo}/actions/permissions --jq .enabled` prints `false` | Actions is turned off for the repo or the organization. Ask the person to turn it on in the repo settings, or ask an organization admin |

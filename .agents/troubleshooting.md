@@ -38,7 +38,7 @@ not `error.message`, which repeats every path. [data.md](data.md)
 | `row id must use only letters, digits, dashes and underscores` | An id with `/`, `.` or a space | Use the `id` from a row |
 | `id: "<id>" does not match the file name "<name>"`, `createdAt: must be an ISO 8601 UTC timestamp ...`, `<field>: missing` | A row file written by hand breaks a row rule | Fix the file: [data.md](data.md), "Rows written by hand" |
 | `unknown collection "<name>", it is not declared in the config` or `not a row file, expected data/<collection>/<id>.json` | A file under `data/` that is not a row of a defined collection | Move or delete the file, or add the collection to the config |
-| `createdBy: "<login>" is not the GitHub user who pushed this row` | In the validate workflow's issue: a new row names someone other than the pusher | Push rows only with your own login as `createdBy` |
+| `createdBy: "<login>" is not the GitHub user who pushed this row` | In the validate workflow's issue: a new row names someone other than the pusher, and the pusher is not a repo admin | A repo admin may push rows created by others (to move or restore rows: [change-app.md](runbooks/change-app.md), "Rename or remove a collection"). Otherwise push with your own login as `createdBy`, or ask an admin to push |
 | `only a maintainer can add rows to <collection>; "<login>" has the write role`, `only the row's creator ("<login>") or a maintainer can change <collection>/<id>; ...` | In the validate workflow's issue: the push broke a collection rule, so it was reverted. The same text as a `PermissionError` in the app | Make the change as someone the rule allows, or change the rule in `app/repostack.config.js` ([data.md](data.md), "Who can change a row") |
 | `collections.<name>` with `unknown rule "<key>"` or `rule <action> must be one of ...` | The second argument to `collection` has a key other than `create`, `update`, `delete`, or a value the action does not take | Fix the rules: [data.md](data.md), "Who can change a row" |
 | `collections.<name>` | Bad collection name, a schema declaring `id`, `createdAt`, `createdBy` or `updatedAt`, or a collection named `batch` or `subscribe` | Rename or remove the field |
@@ -46,8 +46,13 @@ not `error.message`, which repeats every path. [data.md](data.md)
 | `functions/<name>`, cron or collection message | Cron is not five fields, or `change` names an unknown collection | Fix `on` and run `repostack functions sync` |
 
 Changing a schema does not change stored rows. If you add a required
-field, old rows fail validation on read. Add new fields as `.optional()`,
-or update every row in one `db.batch`.
+field, old rows fail validation on read. Add new fields as `.optional()`.
+When every row must have the field, publish it as `.optional()`, fill
+it in on the old rows, then make it required and publish again
+([runbooks/change-app.md](runbooks/change-app.md), "Add a field every
+row must have"). The validate workflow checks pushes against the config
+on `origin/main`, so the schema change and the row fix cannot land in
+one step.
 
 ## `PermissionError` (`code: 'permission'`)
 
@@ -61,6 +66,10 @@ Show it. `error.collection`, `error.id` and `error.action` (`'create'`,
 button next time. If the user should be allowed, the repo owner gives
 them the role (Maintain needs an organization repo,
 [runbooks/share.md](runbooks/share.md)), or you change the rule.
+To see the role GitHub gives them:
+`gh api repos/{owner}/{repo}/collaborators/<login>/permission --jq .role_name`.
+A role or rule change reaches a signed-in page only after a reload: the
+client asks GitHub for the role once and keeps it.
 
 ## `ConflictError` (`code: 'conflict'`)
 
@@ -108,8 +117,10 @@ what to do.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| A GitHub issue "RepoStack: the scheduled check of the data branch failed" | Rows on `data` are invalid, or someone changed, deleted or added a `repostack-*.yml` workflow on `data` | Read the issue. Fix the rows; put the workflows back with `node repostack.mjs functions sync && git push origin data`; `git log data -- .github/workflows` shows who changed them. Close the issue |
+| A GitHub issue "RepoStack: the scheduled check of the data branch failed" | Rows on `data` are invalid, a workflow file on `data` was changed, deleted or added, or a recent push broke a rule without being reverted (for example with `[skip ci]`) | Read the issue. Fix the rows; put the workflows back with `git fetch origin data:data && node repostack.mjs functions sync && git push origin data`; `git log data -- .github/workflows` shows who changed them. Close the issue ([runbooks/data.md](runbooks/data.md) step 7) |
 | A GitHub issue "RepoStack: invalid data pushed to data" | Someone pushed invalid rows or rows with a forged `createdBy`; the push was reverted | Read the issue; fix the rows and push again |
+| A new comment on an open "RepoStack: invalid data pushed to data" issue, and no new issue | Another push failed the check while that issue was open; the validate workflow adds each later report as a comment instead of a new issue | `gh issue view <number> --comments`. Each comment names its pusher, commits and rows: handle each like the issue. Close the issue when all are handled, so the next failure opens a new one ([runbooks/data.md](runbooks/data.md) step 6) |
+| `PermissionError` for someone who should be allowed | Their GitHub role is lower than the rule needs (Maintain needs an organization repo), or the rule is stricter than meant | Check their role (above, `PermissionError`); give them the role ([runbooks/share.md](runbooks/share.md) step 3), or change the rule in `app/repostack.config.js` ([data.md](data.md), "Who can change a row"). Then they reload the page |
 | Other users' changes do not appear | Nothing pushes updates to the browser | Call `list()` again |
 | A function never ran | `functions sync` not run, or not pushed | See [functions.md](functions.md) |
 | Every function fails at load | One file in `functions/` is not a valid function | Read the run log; move or fix that file |

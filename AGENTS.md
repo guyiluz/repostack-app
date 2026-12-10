@@ -9,7 +9,7 @@ bundler, build step, TypeScript or npm packages.
 RepoStack is two files in this repo: `app/repostack.js` (the library; the
 page, the config and the jobs import it by relative path) and
 `repostack.mjs` (the command line: `node repostack.mjs --help`). Install
-nothing. Docs: `.agents/README.md`. Runbooks, in `.agents/runbooks/`:
+nothing. Docs: `.agents/README.md`. Read `.agents/design.md` before you build or change a screen. Runbooks, in `.agents/runbooks/`:
 
 - `new-app.md`: from nothing to a live URL. Start here for a new app.
 - `change-app.md`: change an app that is already live.
@@ -21,8 +21,8 @@ nothing. Docs: `.agents/README.md`. Runbooks, in `.agents/runbooks/`:
 
 ## Files
 
-- `app/index.html`: the page. It imports `./repostack.js`, `./repostack.config.js` and `./app.js`.
-- `app/app.js`: the code. `start(document, client)` signs in with a token, lists notes and adds them.
+- `app/index.html`: the page. It links `./style.css` (the look) and imports `./repostack.js`, `./repostack.config.js` and `./app.js`.
+- `app/app.js`: the code. `start(document, client)` signs in with a token, lists notes and adds them. The "Keep me signed in" box ships `hidden`; `.agents/runbooks/new-app.md` says when to show it.
 - `app/repostack.config.js`: the collections and their schemas. The only config file.
 - `functions/*.js`: background jobs, one per file, named after the file.
 

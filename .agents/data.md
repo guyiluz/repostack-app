@@ -1,8 +1,9 @@
 # Data
 
 Rows live on the `data` branch as `data/<collection>/<id>.json`. Every
-write is one git commit by the signed-in user. Reads and writes go to
-GitHub each time; nothing is cached.
+write is one git commit by the signed-in user. Every read and write asks
+GitHub for the current state; `list()` only skips downloading row
+versions it already downloaded in this session.
 
 ## Define collections
 
@@ -125,11 +126,19 @@ await db.points.delete(changed.id)
 
 | Call | Result |
 |---|---|
-| `list()` | Every row, sorted by `id`. One request that returns every file |
+| `list()` | Every row, sorted by `id`. One request for the file list, then one request per 100 rows not downloaded yet in this session, at most four requests at a time |
 | `get(id)` | The row, or `null` if there is none |
 | `create(input)` | The stored row. Validates first; one commit |
-| `update(id, patch)` | The stored row. Merges `patch` into the current row; `id`, `createdAt` and `createdBy` never change |
-| `delete(id)` | Nothing. One commit |
+| `update(id, patch, options)` | The stored row. Merges `patch` into the current row; `id`, `createdAt` and `createdBy` never change |
+| `delete(id, options)` | Nothing. One commit |
+
+`options` is optional: `{ ifUpdatedAt }` (see "Editing a row the user
+saw", below).
+
+Writes made through one `db` run one at a time, in call order, even
+when the page does not wait for each. Two quick clicks that change the
+same row both land, the second on top of the first, and never conflict
+with each other. A write that fails does not stop the ones after it.
 
 There are no queries. Filter and sort the result of `list()` in memory:
 `(await db.points.list()).filter((row) => row.to.toLowerCase() === login)`.
@@ -150,7 +159,14 @@ const results = await db.batch((tx) => {
 `results` has one entry per write, in call order: `{ collection, id, row }`,
 with `row` `null` for a delete. You cannot read inside the callback; read
 before it. A later write in the batch sees earlier ones. An empty batch
-commits nothing and returns `[]`.
+commits nothing and returns `[]`. `tx.<collection>.update` and
+`tx.<collection>.delete` take the same `{ ifUpdatedAt }` as the
+collection's own calls.
+
+The callback must not be `async` and must not `await`. An `async`
+callback makes `db.batch` throw `ValidationError` (path `batch`) and
+commit nothing. Using `tx` after the callback returned throws
+`ValidationError` too.
 
 ## Conflicts
 
@@ -165,6 +181,37 @@ first, RepoStack re-reads only the rows this write touches:
 
 `create` never conflicts. `update` or `delete` of an id that does not
 exist throws `ConflictError` with `current` `null`, before any commit.
+
+If the connection drops while a commit is on its way, RepoStack checks
+GitHub before it reports the failure. When the commit landed, the write
+succeeds, so the user's retry does not add the row twice.
+
+## Editing a row the user saw
+
+A conflict only happens when another commit lands during the write. A
+user who opened an edit form a minute ago and saves now would overwrite
+whatever changed in that minute. Pass the `updatedAt` of the row the
+user saw as `ifUpdatedAt`: when the row's `updatedAt` is different now,
+`update` and `delete` throw `ConflictError` with `error.current`, and
+nothing is written. Without `ifUpdatedAt`, the write applies to
+whatever the row is now.
+
+```js file=app/edit-amount.js
+import { ConflictError } from './repostack.js'
+
+export const saveAmount = async (db, row, amount, show) => {
+  try {
+    await db.points.update(row.id, { amount }, { ifUpdatedAt: row.updatedAt })
+  } catch (error) {
+    if (!(error instanceof ConflictError)) throw error
+    show(error.current === null ? 'Someone deleted this row.' : `Someone changed this row to ${error.current.amount} points. Check it and save again.`)
+  }
+}
+```
+
+Here `row` is the object from `list()` that the edit form shows, and
+`show` puts a message on the page. After a conflict, redraw from
+`list()` so the form holds the current row and its new `updatedAt`.
 
 ## Validation
 
@@ -332,6 +379,20 @@ touched. In the browser `client.db()` returns the same `db` for the
 whole session. It returns a function that stops listening. It does
 not hear writes by other users, other tabs or jobs; call `list()` again
 for those. [html.md](html.md) shows the render loop.
+
+A listener that throws does not fail the write, which is already
+committed, and the other listeners still run. The error goes to
+`reportError`, so it shows in the browser console as an uncaught error.
+
+## When the token stops working
+
+When GitHub rejects the signed-in token on any call (it expired, or the
+person revoked it), that call throws `AuthError` and the client signs
+out: it removes the token from the tab and the device, and
+`client.auth.subscribe` listeners get `null`. `client.db()` then throws
+`AuthError` until the person signs in again. A page that redraws on
+`auth.subscribe`, as [html.md](html.md) shows, switches to the sign-in
+form by itself.
 
 ## Limits
 

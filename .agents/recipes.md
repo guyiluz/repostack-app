@@ -14,10 +14,19 @@ export default defineConfig({
         to: login,
         amount: z.number().int().min(1).max(100),
         reason: z.string().min(1).max(200),
+        attachment: z.string().optional(),
       }),
     ),
     approvals: collection(z.object({ point: z.string() }), { create: 'maintain', update: 'maintain', delete: 'maintain' }),
     summaries: collection(z.object({ week: z.string(), totals: z.record(z.string(), z.number()) })),
+    comments: collection(z.object({ rowId: z.string(), text: z.string().min(1).max(1000) }), { update: 'creator', delete: 'creator' }),
+    attachments: collection(
+      z.object({
+        name: z.string().min(1).max(100),
+        dataUrl: z.string().max(150_000).regex(/^data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=]*$/, 'must be a base64 data URL'),
+      }),
+      { update: 'creator', delete: 'creator' },
+    ),
   },
 })
 ```
@@ -128,13 +137,15 @@ saved. Tell the person plainly what the rule does not stop:
   reads in those seconds counts it.
 - Maintain exists only in an organization repo. On a personal repo only
   the owner can approve, and the owner's own points can never be
-  approved. Say so, or move the repo to an organization.
+  approved. Say so, or move the repo to an organization
+  ([runbooks/share.md](runbooks/share.md) step 7).
 - A lead never approves their own point. With two leads, a point by one
   lead needs the other.
 - The validate workflow reads the rule from `app/repostack.config.js` on
-  `main`. Anyone with write can remove it there first. A ruleset that
-  lets only the leads' team push to `main` and `gh-pages` stops that
-  ([runbooks/share.md](runbooks/share.md)).
+  `main`. Anyone who can push `main` can remove it there first. After
+  [runbooks/new-app.md](runbooks/new-app.md) step 17 only repo admins
+  can; where that step could not run (a private repo on a free plan),
+  every writer can.
 - The validate workflow lives on the `data` branch, and GitHub runs the
   copy in the pushed commit. Someone who pushes with git and a token
   with the `workflow` scope can change the check in the same push as a
@@ -211,3 +222,211 @@ export default defineFunction({
   (see [functions.md](functions.md)).
 - To act on each new row instead of on a schedule, use
   `on: { change: 'points' }` and read `event.added`.
+
+## Relations between collections
+
+There are no foreign keys and no joins. A row points at a row of
+another collection by holding its `id` in a string field, as
+`approvals.point` does above and `comments.rowId` does below. Read both
+collections and join them in the browser:
+
+```js file=app/relations.js
+export const indexById = (rows) => new Map(rows.map((row) => [row.id, row]))
+
+export const groupBy = (rows, field) => {
+  const groups = new Map()
+  for (const row of rows) {
+    const group = groups.get(row[field])
+    if (group === undefined) groups.set(row[field], [row])
+    else group.push(row)
+  }
+  return groups
+}
+
+export const deletePointAndComments = async (db, pointId) => {
+  const comments = (await db.comments.list()).filter((comment) => comment.rowId === pointId)
+  return db.batch((tx) => {
+    for (const comment of comments) tx.comments.delete(comment.id)
+    tx.points.delete(pointId)
+  })
+}
+```
+
+- Nothing checks that the id exists. The row it points at may have been
+  deleted, or someone may have typed any string: skip rows whose target
+  is missing, as `approvedIds` does.
+- Delete the rows that point at a row in the same `db.batch` as the
+  row, so none are left behind. The batch obeys every collection's
+  rules: if one comment is someone else's and the rule is `'creator'`,
+  the whole batch throws `PermissionError` and nothing is deleted.
+- Many to many (a point for several teams): an array of ids,
+  `z.array(z.string())`, or a link collection with one row per pair.
+- A relation to a person is their login, not an id
+  ([data.md](data.md), "Users are GitHub logins").
+
+## Comments on a row
+
+Each comment is its own row in `comments`, with the commented row's id
+in `rowId`. Two people commenting at once never conflict, because each
+`create` is a new file. The `'creator'` rules let only the author (or a
+maintainer) edit or delete a comment.
+
+```js file=app/comments.js
+import { groupBy } from './relations.js'
+
+export const pointsWithComments = async (db) => {
+  const [points, comments] = await Promise.all([db.points.list(), db.comments.list()])
+  const byPoint = groupBy(comments, 'rowId')
+  return points.map((point) => ({ point, comments: byPoint.get(point.id) ?? [] }))
+}
+
+export const addComment = (db, pointId, text) => db.comments.create({ rowId: pointId, text })
+
+export const renderComments = async (db, list, comments) => {
+  const items = []
+  for (const comment of comments) {
+    const item = list.ownerDocument.createElement('li')
+    item.textContent = `${comment.createdBy}: ${comment.text}`
+    if (await db.comments.can('delete', comment)) {
+      const remove = list.ownerDocument.createElement('button')
+      remove.type = 'button'
+      remove.textContent = 'Delete'
+      remove.addEventListener('click', () => db.comments.delete(comment.id))
+      item.append(' ', remove)
+    }
+    items.push(item)
+  }
+  list.replaceChildren(...items)
+}
+```
+
+`list()` returns rows sorted by `id`, which is creation order, so each
+group is oldest first. Set the text with `textContent`, never
+`innerHTML`: a comment is whatever its author typed. The delete click
+has no error handling here; catch and show errors as [html.md](html.md)
+does. The page does not hear other people's new comments; call
+`pointsWithComments` again on a button or a timer.
+
+## CSV export
+
+The browser builds the file and downloads it; nothing leaves the page.
+
+```js file=app/csv.js
+const cell = (value) => {
+  if (value === undefined || value === null) return ''
+  let text = typeof value === 'object' ? JSON.stringify(value) : String(value)
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(text)) text = `'${text}`
+  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
+}
+
+export const toCsv = (rows, columns) =>
+  [columns, ...rows.map((row) => columns.map((column) => row[column]))]
+    .map((line) => line.map(cell).join(','))
+    .join('\r\n') + '\r\n'
+
+export const downloadCsv = (document, fileName, rows, columns) => {
+  const url = URL.createObjectURL(new Blob(['\uFEFF', toCsv(rows, columns)], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+```
+
+On a button:
+`downloadCsv(document, 'points.csv', await db.points.list(), ['createdAt', 'createdBy', 'to', 'amount', 'reason'])`.
+`columns` picks the fields and their order. The leading byte order mark
+`'\uFEFF'` makes Excel read the file as UTF-8. A text cell starting with `=`, `+`, `-`
+or `@` gets a `'` in front, so a spreadsheet does not run it as a
+formula. `toCsv` takes rows, not `db`, so you can check it in Node with
+sample rows. Anyone who can read the repo can export it; the button
+adds no access.
+
+## Small images and files
+
+Rows are JSON, so a file is stored as a data URL string in a row of its
+own collection, `attachments`. The browser shrinks a photo to at most
+640 pixels on its longest side as a JPEG; any other file is stored as
+it is, if it is small. The row that owns it keeps the attachment's id
+(`attachment` on `points`) and loads that one row with `get`.
+
+```js file=app/attachments.js
+const MAX_SIDE = 640
+const MAX_LENGTH = 150_000
+
+const shrinkPicture = async (file) => {
+  const bitmap = await createImageBitmap(file)
+  const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+  bitmap.close()
+  for (const quality of [0.8, 0.6, 0.4]) {
+    const dataUrl = canvas.toDataURL('image/jpeg', quality)
+    if (dataUrl.length <= MAX_LENGTH) return dataUrl
+  }
+  throw new Error(`${file.name} is too detailed to store, even made smaller`)
+}
+
+const readSmallFile = (file) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () =>
+      reader.result.length <= MAX_LENGTH ? resolve(reader.result) : reject(new Error(`${file.name} is larger than about 100 KB`))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(file)
+  })
+
+const isPhoto = (file) => ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)
+
+export const addPointWithAttachment = async (db, input, file) => {
+  const dataUrl = isPhoto(file) ? await shrinkPicture(file) : await readSmallFile(file)
+  const attachment = await db.attachments.create({ name: file.name.slice(0, 100) || 'file', dataUrl })
+  try {
+    return await db.points.create({ ...input, attachment: attachment.id })
+  } catch (error) {
+    await db.attachments.delete(attachment.id).catch(() => undefined)
+    throw error
+  }
+}
+
+export const showAttachment = async (db, point, container) => {
+  if (point.attachment === undefined) return
+  const attachment = await db.attachments.get(point.attachment)
+  if (attachment === null) return
+  const page = container.ownerDocument
+  if (attachment.dataUrl.startsWith('data:image/jpeg;')) {
+    const image = page.createElement('img')
+    image.src = attachment.dataUrl
+    image.alt = attachment.name
+    container.replaceChildren(image)
+  } else {
+    const link = page.createElement('a')
+    link.href = attachment.dataUrl
+    link.download = attachment.name
+    link.textContent = attachment.name
+    container.replaceChildren(link)
+  }
+}
+```
+
+Use `<input type="file">` (`accept="image/*"` for pictures only) and
+pass `input.files[0]`. Tell the person the limits plainly:
+
+- About 100 KB per file. A photo becomes a small JPEG, good for a
+  thumbnail or a receipt, not for printing. Larger files, PDFs and video
+  belong on a file host; store the link instead ([limits.md](limits.md)).
+- Never call `db.attachments.list()` in the page: it downloads every
+  file in the collection. Load one with `get(id)`, as above.
+- Git keeps every version forever. A deleted or replaced file stays in
+  history and the repo only grows; GitHub recommends keeping a repo
+  under 1 GB. Plan on hundreds of files, not thousands.
+- Each upload is two writes (the file, then the row) and counts toward
+  the write limits.
+- Everyone who can read the repo can open every file. On a public repo,
+  that is everyone. Do not store pictures of people outside the team.
+- Only JPEGs, which the app made itself, are shown as images; anything
+  else, SVG included, is offered as a download, so a stored file cannot
+  run script in the page.
